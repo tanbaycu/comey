@@ -369,7 +369,6 @@ export function formatTelegramMessagePayload(
 ): TelegramMessagePayload {
   const isOut = tx.direction === 'out';
   const gateway = escapeTelegramHtml(resolveGatewayName(tx.bankCode));
-  const icon = isOut ? '🔴' : '🟢';
   const sign = isOut ? '-' : '+';
   const amountFormatted = `${sign}${VI_NUMBER_FORMAT.format(tx.amount)} đ`;
 
@@ -380,9 +379,9 @@ export function formatTelegramMessagePayload(
   if (tx.isTest) {
     badges.push('<code>[TEST]</code>');
   }
-  const badgeSuffix = badges.length > 0 ? `  ${badges.join('  ')}` : '';
+  const badgeSuffix = badges.length > 0 ? `  |  ${badges.join('  ')}` : '';
 
-  const lines: string[] = [`${icon} <b>${amountFormatted}</b>  ${gateway}${badgeSuffix}`];
+  const lines: string[] = [`<b>${amountFormatted}</b>  |  ${gateway}${badgeSuffix}`];
 
   const cleanMemo = extractCleanTransferMemo(tx.content);
   if (cleanMemo) {
@@ -400,7 +399,7 @@ export function formatTelegramMessagePayload(
   }
 
   if (options?.budgetNote) {
-    lines.push(escapeTelegramHtml(options.budgetNote));
+    lines.push(`<i>${escapeTelegramHtml(options.budgetNote)}</i>`);
   }
 
   return {

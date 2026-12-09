@@ -643,9 +643,9 @@ export async function ingestRawEmailForAccount(
         const effectiveSpent = tx.isTest ? monthlyOutSpent + tx.amount : monthlyOutSpent;
         const pct = Math.round((effectiveSpent / budgetLimit) * 100);
         if (pct >= 100) {
-          budgetNote = `🚨 Vượt hạn mức tháng: ${pct}% (${effectiveSpent.toLocaleString('vi-VN')} / ${budgetLimit.toLocaleString('vi-VN')} đ)`;
+          budgetNote = `Vượt hạn mức tháng: ${pct}% (${effectiveSpent.toLocaleString('vi-VN')} / ${budgetLimit.toLocaleString('vi-VN')} đ)`;
         } else if (pct >= 80) {
-          budgetNote = `⚠️ Đã dùng ${pct}% hạn mức chi tháng (${effectiveSpent.toLocaleString('vi-VN')} / ${budgetLimit.toLocaleString('vi-VN')} đ)`;
+          budgetNote = `Đã dùng ${pct}% hạn mức chi tháng (${effectiveSpent.toLocaleString('vi-VN')} / ${budgetLimit.toLocaleString('vi-VN')} đ)`;
         }
       }
 

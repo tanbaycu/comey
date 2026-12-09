@@ -238,6 +238,7 @@ describe('No-Server Notification Payload Formatters (Telegram, Discord, Google S
     expect(tg.text).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(tg.text).toContain('NGUYEN &lt;B&gt; VAN');
     expect(tg.text).not.toContain('<script>');
+    expect(tg.text).not.toContain('🟢');
 
     const tgTest = formatTelegramMessagePayload({ ...BASE_TX, isTest: true }, '12345');
     expect(tgTest.text).toContain('[TEST]');
@@ -249,8 +250,8 @@ describe('No-Server Notification Payload Formatters (Telegram, Discord, Google S
       { ...BASE_TX, direction: 'out', amount: 50000, content: 'An trua' },
       '12345'
     );
-    expect(tgOut.text).toContain('🔴');
     expect(tgOut.text).toContain('-50.000 đ');
+    expect(tgOut.text).not.toContain('🔴');
   });
 
   it('formats Discord embed and Google Sheets row payloads cleanly', () => {

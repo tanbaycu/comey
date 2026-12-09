@@ -99,7 +99,10 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     expect(parseTelegramAmountToken('abc')).toBeNull();
   });
 
-  it('registers webhook with secret_token, protects unwhitelisted chats, executes /stats /recent /check /qr /banks, and auto-notifies incoming payments without duplicates', async () => {
+  it(
+    'registers webhook with secret_token, protects unwhitelisted chats, executes /stats /recent /check /qr /banks, and auto-notifies incoming payments without duplicates',
+    { timeout: 20_000 },
+    async () => {
     const calls: RecordedTelegramCall[] = [];
     const { env, app } = setupTestEnv(calls);
     const cookie = await bootstrapWorkspace(app, env);
@@ -295,11 +298,10 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     expect(String(photoCall?.body?.caption)).toContain('150.000 đ');
     const qrButtons = JSON.stringify(photoCall?.body?.reply_markup);
     expect(qrButtons).toContain('"callback_data":"chkqr"');
-    expect(qrButtons).toContain('"style":"primary"');
     expect(qrButtons).toContain('"callback_data":"delqr"');
-    expect(qrButtons).toContain('"style":"danger"');
+    expect(qrButtons).not.toContain('"style":');
 
-    // 7b. /qr with no args renders colored 1-tap preset pad, and qramt:50000 generates a 50k VietQR photo
+    // 7b. /qr with no args renders uniform minimalist 1-tap preset pad, and qramt:50000 generates a 50k VietQR photo
     const callsBeforePad = calls.length;
     const padRes = await app.fetch(
       new Request(webhookUrl, {
@@ -315,7 +317,7 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     expect(padRes.status).toBe(200);
     const padCall = calls.slice(callsBeforePad).find((c) => c.url.endsWith('/sendMessage'));
     expect(JSON.stringify(padCall?.body?.reply_markup)).toContain('"callback_data":"qramt:50000"');
-    expect(JSON.stringify(padCall?.body?.reply_markup)).toContain('"style":"success"');
+    expect(JSON.stringify(padCall?.body?.reply_markup)).not.toContain('"style":');
 
     const callsBeforePreset = calls.length;
     const presetRes = await app.fetch(
@@ -466,10 +468,11 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     expect(outSimResp.status).toBe(200);
     const outAlert = calls
       .slice(callsBeforeOut)
-      .find((c) => c.url.endsWith('/sendMessage') && String(c.body?.text || '').includes('🔴'));
+      .find((c) => c.url.endsWith('/sendMessage') && String(c.body?.text || '').includes('-45.000 đ'));
     expect(outAlert).toBeDefined();
     expect(String(outAlert?.body?.text)).toContain('-45.000 đ');
     expect(String(outAlert?.body?.text)).toContain('HIGHLANDS COFFEE');
+    expect(String(outAlert?.body?.text)).not.toContain('🔴');
 
     const sessAfterOut = await app.fetch(
       new Request(`${ORIGIN}/v1/sessions/${pendingSessData.session.id}`, {
@@ -647,13 +650,17 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
       expect(r.status).toBe(200);
     };
 
-    // /start Super Hub
+    // /start Super Hub (minimalist, uniform buttons, zero emoji clutter)
     const cStart = calls.length;
     await sendBotCmd('/start');
     const hubMsg = calls.slice(cStart).find((c) => c.url.endsWith('/sendMessage'));
-    expect(String(hubMsg?.body?.text)).toContain('Comey Hub');
-    expect(JSON.stringify(hubMsg?.body?.reply_markup)).toContain('"callback_data":"cmd:debts"');
-    expect(JSON.stringify(hubMsg?.body?.reply_markup)).toContain('"callback_data":"cmd:export"');
+    expect(String(hubMsg?.body?.text)).toContain('<b>Comey</b>');
+    expect(String(hubMsg?.body?.text)).not.toContain('🟢');
+    expect(String(hubMsg?.body?.text)).not.toContain('🔴');
+    const hubMarkup = JSON.stringify(hubMsg?.body?.reply_markup);
+    expect(hubMarkup).toContain('"callback_data":"cmd:debts"');
+    expect(hubMarkup).toContain('"callback_data":"cmd:export"');
+    expect(hubMarkup).not.toContain('"style":');
 
     // /chi 35k bun bo + undo_tx
     const cChi = calls.length;

@@ -194,15 +194,17 @@ export async function runScheduledMaintenance(
       const net = inAmt - outAmt;
       const lines = [
         `<b>Tổng kết ngày ${vnClock.dateKey}</b>`,
-        `🟢 +${fmtVnd(inAmt)} (${inCnt})   🔴 -${fmtVnd(outAmt)} (${outCnt})`,
-        `Ròng hôm nay: <b>${net >= 0 ? '+' : ''}${fmtVnd(net)}</b>`,
+        '',
+        `Thu: <b>+${fmtVnd(inAmt)}</b> (${inCnt} GD)`,
+        `Chi: <b>-${fmtVnd(outAmt)}</b> (${outCnt} GD)`,
+        `Ròng: <b>${net >= 0 ? '+' : ''}${fmtVnd(net)}</b>`,
       ];
 
       const budget = Number(bot.monthly_budget_vnd ?? 0);
       if (budget > 0) {
         const mOut = Number(monthOut?.total ?? 0);
         const pct = Math.round((mOut / budget) * 100);
-        lines.push(`Hạn mức T${vnClock.month}: ${renderProgressBar(mOut / budget)} <b>${pct}%</b>`);
+        lines.push(`Hạn mức T${vnClock.month}: <code>${renderProgressBar(mOut / budget)}</code> <b>${pct}%</b>`);
       }
 
       try {
@@ -225,8 +227,8 @@ export async function runScheduledMaintenance(
               reply_markup: {
                 inline_keyboard: [
                   [
-                    { text: '📊 Xem tháng', callback_data: 'cmd:stats:month', style: 'primary' },
-                    { text: '⌂ Menu', callback_data: 'cmd:home' },
+                    { text: 'Báo cáo tháng', callback_data: 'cmd:stats:month' },
+                    { text: 'Menu', callback_data: 'cmd:home' },
                   ],
                 ],
               },
