@@ -31,6 +31,7 @@ import {
   parseTelegramChatId,
   TELEGRAM_URL_PREFIX,
 } from '../security/urlGuard.js';
+import { getVnClockInfo } from './telegramSuperBot.js';
 import {
   createAndScheduleDelivery,
   type DeliveryAttemptResult,
@@ -612,12 +613,41 @@ export async function ingestRawEmailForAccount(
       .bind(account.workspace_id, account.id)
       .all<TelegramBotRow>();
 
+    // Precompute current month real outgoing total once if this transaction is an outflow
+    let monthlyOutSpent: number | null = null;
+    const anyBotHasBudget =
+      !isIncoming && botRows.results.some((b) => Number(b.monthly_budget_vnd ?? 0) > 0);
+    if (anyBotHasBudget) {
+      const vnClock = getVnClockInfo(nowMs);
+      const spentRow = await env.DB.prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM transactions
+         WHERE workspace_id = ? AND direction = 'out' AND is_test = 0 AND created_at >= ?`
+      )
+        .bind(account.workspace_id, vnClock.monthStartUtcIso)
+        .first<{ total: number }>()
+        .catch(() => null);
+      monthlyOutSpent = Number(spentRow?.total ?? 0);
+    }
+
     for (const bot of botRows.results) {
       if (!bot.allowed_chat_ids) continue;
       const chatIds = bot.allowed_chat_ids
         .split(/[\s,;]+/)
         .map((id) => id.trim())
         .filter((id) => /^-?\d{4,24}$/.test(id));
+
+      let budgetNote: string | undefined;
+      const budgetLimit = Number(bot.monthly_budget_vnd ?? 0);
+      if (!isIncoming && budgetLimit > 0 && monthlyOutSpent !== null) {
+        const effectiveSpent = tx.isTest ? monthlyOutSpent + tx.amount : monthlyOutSpent;
+        const pct = Math.round((effectiveSpent / budgetLimit) * 100);
+        if (pct >= 100) {
+          budgetNote = `🚨 Vượt hạn mức tháng: ${pct}% (${effectiveSpent.toLocaleString('vi-VN')} / ${budgetLimit.toLocaleString('vi-VN')} đ)`;
+        } else if (pct >= 80) {
+          budgetNote = `⚠️ Đã dùng ${pct}% hạn mức chi tháng (${effectiveSpent.toLocaleString('vi-VN')} / ${budgetLimit.toLocaleString('vi-VN')} đ)`;
+        }
+      }
 
       for (const chatId of chatIds) {
         const targetUrl = `${TELEGRAM_URL_PREFIX}${chatId}`;
@@ -628,6 +658,7 @@ export async function ingestRawEmailForAccount(
         const preformattedPayloadJson = JSON.stringify(
           formatTelegramMessagePayload(storedTx, chatId, {
             matchedQr: paidQrChatIds.has(chatId),
+            budgetNote,
           })
         );
         const dlv = await createAndScheduleDelivery(

@@ -14,6 +14,7 @@ import type { BankAccount, SimulationResponse, TransactionItem } from '../lib/ty
 function formatSourceLabel(source: string): string {
   if (source === 'apps_script') return 'Google Apps Script';
   if (source === 'email_worker') return 'Cloudflare Email Routing';
+  if (source === 'telegram_manual') return 'Ghi thu/chi từ Telegram';
   if (source === 'simulator' || source === 'simulator_sandbox') return 'Mô phỏng Comey';
   return source;
 }

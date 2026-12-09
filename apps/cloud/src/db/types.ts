@@ -194,9 +194,24 @@ export interface TelegramBotRow {
   notify_incoming: number;
   enabled: number;
   commands_synced?: number;
+  monthly_budget_vnd?: number;
+  daily_digest_enabled?: number;
+  last_digest_date?: string | null;
   last_webhook_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface TelegramDebtRow {
+  id: string;
+  workspace_id: string;
+  kind: 'receivable' | 'payable';
+  person_name: string;
+  amount: number;
+  note: string;
+  status: 'open' | 'settled';
+  created_at: string;
+  settled_at: string | null;
 }
 
 export interface TelegramQrMessageRow {

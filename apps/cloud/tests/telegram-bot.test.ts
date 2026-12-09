@@ -13,6 +13,7 @@ interface RecordedTelegramCall {
   url: string;
   method: string;
   body: Record<string, unknown> | null;
+  formFields?: Record<string, string>;
 }
 
 function createMockTelegramFetch(calls: RecordedTelegramCall[]): typeof fetch {
@@ -20,14 +21,20 @@ function createMockTelegramFetch(calls: RecordedTelegramCall[]): typeof fetch {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const method = init?.method ?? 'GET';
     let body: Record<string, unknown> | null = null;
+    let formFields: Record<string, string> | undefined;
     if (typeof init?.body === 'string' && init.body.trim()) {
       try {
         body = JSON.parse(init.body) as Record<string, unknown>;
       } catch {
         body = null;
       }
+    } else if (init?.body instanceof FormData) {
+      formFields = {};
+      init.body.forEach((val, key) => {
+        formFields![key] = typeof val === 'string' ? val : `File:${val.name}`;
+      });
     }
-    calls.push({ url, method, body });
+    calls.push({ url, method, body, formFields });
 
     if (url.endsWith('/getMe')) {
       return new Response(
@@ -154,7 +161,13 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     expect(webhookUrl).toMatch(/^https:\/\/pay\.comey\.test\/telegram\/webhook\/tgwh_/);
     expect(secretToken.length).toBeGreaterThanOrEqual(32);
     expect(setWebhookCall?.body?.allowed_updates).toEqual(['message', 'callback_query']);
-    expect(calls.some((c) => c.url.endsWith('/setMyCommands'))).toBe(true);
+    const setCmdsCall = calls.find((c) => c.url.endsWith('/setMyCommands'));
+    expect(setCmdsCall).toBeDefined();
+    const cmdList = (setCmdsCall?.body?.commands as Array<{ command: string }> | undefined) ?? [];
+    expect(cmdList[0]?.command).toBe('start');
+    expect(cmdList.some((c) => c.command === 'bank')).toBe(true);
+    expect(cmdList.some((c) => c.command === 'chi')).toBe(true);
+    expect(cmdList.some((c) => c.command === 'export')).toBe(true);
 
     // Verify GET /v1/telegram-bots never leaks token or secrets
     const listResp = await app.fetch(
@@ -596,6 +609,137 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
       'https://telegraph-image-b5g.pages.dev/file/j5oiyE.jpg'
     );
     expect(JSON.stringify(editMediaCall?.body?.media)).toContain('060350843976');
+
+    // 14. Super-Bot /start Hub + /chi /thu + undo_tx + /split + /no + /budget + /link + /export + /calc + /sys
+    const sendBotCmd = async (text: string) => {
+      const r = await app.fetch(
+        new Request(webhookUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Telegram-Bot-Api-Secret-Token': secretToken,
+          },
+          body: JSON.stringify({ message: { chat: { id: 55512345 }, text } }),
+        }),
+        env
+      );
+      expect(r.status).toBe(200);
+    };
+
+    const sendBotCb = async (data: string, messageId = 950) => {
+      const r = await app.fetch(
+        new Request(webhookUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Telegram-Bot-Api-Secret-Token': secretToken,
+          },
+          body: JSON.stringify({
+            callback_query: {
+              id: `cb_${data}`,
+              data,
+              message: { message_id: messageId, chat: { id: 55512345 } },
+            },
+          }),
+        }),
+        env
+      );
+      expect(r.status).toBe(200);
+    };
+
+    // /start Super Hub
+    const cStart = calls.length;
+    await sendBotCmd('/start');
+    const hubMsg = calls.slice(cStart).find((c) => c.url.endsWith('/sendMessage'));
+    expect(String(hubMsg?.body?.text)).toContain('Comey Hub');
+    expect(JSON.stringify(hubMsg?.body?.reply_markup)).toContain('"callback_data":"cmd:debts"');
+    expect(JSON.stringify(hubMsg?.body?.reply_markup)).toContain('"callback_data":"cmd:export"');
+
+    // /chi 35k bun bo + undo_tx
+    const cChi = calls.length;
+    await sendBotCmd('/chi 35k bun bo');
+    const chiMsg = calls.slice(cChi).find((c) => c.url.endsWith('/sendMessage'));
+    expect(String(chiMsg?.body?.text)).toContain('-35.000 đ');
+    const undoMatch = /"callback_data":"(undo_tx:[^"]+)"/.exec(
+      JSON.stringify(chiMsg?.body?.reply_markup)
+    );
+    expect(undoMatch?.[1]).toBeDefined();
+    await sendBotCb(undoMatch![1]!);
+
+    // /thu 200k ban do
+    const cThu = calls.length;
+    await sendBotCmd('/thu 200k ban do');
+    const thuMsg = calls.slice(cThu).find((c) => c.url.endsWith('/sendMessage'));
+    expect(String(thuMsg?.body?.text)).toContain('+200.000 đ');
+
+    // /split 450k 3 lau -> 150.000 đ / người
+    const cSplit = calls.length;
+    await sendBotCmd('/split 450k 3 lau');
+    const splitPhoto = calls.slice(cSplit).find((c) => c.url.endsWith('/sendPhoto'));
+    expect(String(splitPhoto?.body?.photo)).toContain('amount=150000');
+    expect(String(splitPhoto?.body?.caption)).toContain('150.000 đ / người');
+
+    // /no Nam 150k com -> receivable debt + debtok settle
+    const cNo = calls.length;
+    await sendBotCmd('/no Nam 150k com');
+    const noMsg = calls.slice(cNo).find((c) => c.url.endsWith('/sendMessage'));
+    expect(String(noMsg?.body?.text)).toContain('Nam');
+    expect(String(noMsg?.body?.text)).toContain('150.000 đ');
+    const debtOkMatch = /"callback_data":"(debtok:[^"]+)"/.exec(
+      JSON.stringify(noMsg?.body?.reply_markup)
+    );
+    expect(debtOkMatch?.[1]).toBeDefined();
+    await sendBotCb(debtOkMatch![1]!);
+
+    // /budget 100k + simulated outgoing 90k triggers >=80% budget warning on alert
+    await sendBotCmd('/budget 100k');
+    const cBudgetAlert = calls.length;
+    const outBudgetResp = await app.fetch(
+      new Request(`${ORIGIN}/v1/simulator/transfer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: ORIGIN },
+        body: JSON.stringify({
+          bankAccountId,
+          direction: 'out',
+          amount: 90_000,
+          content: 'Mua sam thang',
+        }),
+      }),
+      env
+    );
+    expect(outBudgetResp.status).toBe(200);
+    const budgetAlert = calls
+      .slice(cBudgetAlert)
+      .find((c) => c.url.endsWith('/sendMessage') && String(c.body?.text || '').includes('hạn mức'));
+    expect(budgetAlert).toBeDefined();
+
+    // /link 150k LINK01 -> hosted /p/<shortId> link
+    const cLink = calls.length;
+    await sendBotCmd('/link 150k LINK01');
+    const linkMsg = calls.slice(cLink).find((c) => c.url.endsWith('/sendMessage'));
+    expect(String(linkMsg?.body?.text)).toContain(`${ORIGIN}/p/`);
+    expect(String(linkMsg?.body?.text)).toContain('LINK01');
+
+    // /export -> uploads CSV via sendDocument
+    const cExport = calls.length;
+    await sendBotCmd('/export month');
+    const docCall = calls.slice(cExport).find((c) => c.url.endsWith('/sendDocument'));
+    expect(docCall).toBeDefined();
+    expect(docCall?.formFields?.document).toMatch(/^File:comey-saoke-month-.*\.csv$/);
+
+    // /calc 125k * 2 + 50k -> 300.000 đ
+    const cCalc = calls.length;
+    await sendBotCmd('/calc 125k * 2 + 50k');
+    const calcMsg = calls.slice(cCalc).find((c) => c.url.endsWith('/sendMessage'));
+    expect(String(calcMsg?.body?.text)).toContain('300.000 đ');
+    expect(JSON.stringify(calcMsg?.body?.reply_markup)).toContain('"callback_data":"qramt:300000"');
+
+    // /sys + toggle_notify
+    const cSys = calls.length;
+    await sendBotCmd('/sys');
+    const sysMsg = calls.slice(cSys).find((c) => c.url.endsWith('/sendMessage'));
+    expect(String(sysMsg?.body?.text)).toContain('Trạng thái hệ thống Comey');
+    await sendBotCb('toggle_notify');
   });
 
   it('hard-locks public registration when ALLOW_PUBLIC_SIGNUP is false', async () => {

@@ -355,6 +355,8 @@ export interface TelegramMessagePayload {
 export interface FormatTelegramMessageOptions {
   /** When true, indicates this incoming transfer matched and auto-cleared an active Telegram /qr image. */
   matchedQr?: boolean;
+  /** Optional concise 1-line budget alert appended when monthly spending crosses threshold. */
+  budgetNote?: string;
 }
 
 /**
@@ -395,6 +397,10 @@ export function formatTelegramMessagePayload(
     lines.push(`${escapeTelegramHtml(counterpartyName)}${bankSuffix} — ${hhmm}`);
   } else {
     lines.push(`#${escapeTelegramHtml(tx.txId)} — ${hhmm}`);
+  }
+
+  if (options?.budgetNote) {
+    lines.push(escapeTelegramHtml(options.budgetNote));
   }
 
   return {

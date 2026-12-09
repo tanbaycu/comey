@@ -1,7 +1,12 @@
-import { expireSessionIfPastDeadline } from '@comey/core';
-import { rowToPaymentSession, type PaymentSessionRow } from '../db/types.js';
+import { decryptSecret, expireSessionIfPastDeadline } from '@comey/core';
+import {
+  rowToPaymentSession,
+  type PaymentSessionRow,
+  type TelegramBotRow,
+} from '../db/types.js';
 import type { Env } from '../env.js';
 import { isSandboxWebhookUrl } from '../security/urlGuard.js';
+import { getVnClockInfo, renderProgressBar } from './telegramSuperBot.js';
 import {
   createAndScheduleDelivery,
   processPendingWebhookRetries,
@@ -12,6 +17,7 @@ export interface MaintenanceSummary {
   expiredSessions: number;
   purgedQuarantine: number;
   purgedAuthSessions: number;
+  sentDailyDigests?: number;
 }
 
 export async function runScheduledMaintenance(
@@ -125,10 +131,120 @@ export async function runScheduledMaintenance(
       .catch(() => {});
   }
 
+  // 5. Automated 22:00 GMT+7 Daily Cashflow Digest for enabled Telegram Bots
+  let sentDailyDigests = 0;
+  const vnClock = getVnClockInfo(nowMs);
+  if (vnClock.hour === 22) {
+    const dueBots = await env.DB.prepare(
+      `SELECT * FROM telegram_bots
+       WHERE enabled = 1
+         AND daily_digest_enabled = 1
+         AND allowed_chat_ids IS NOT NULL
+         AND (last_digest_date IS NULL OR last_digest_date != ?)
+       LIMIT 20`
+    )
+      .bind(vnClock.dateKey)
+      .all<TelegramBotRow>()
+      .catch(() => ({ results: [] as TelegramBotRow[] }));
+
+    const tgFetch = options?.fetchImpl ?? globalThis.fetch;
+    const fmtVnd = (n: number) => `${Math.round(n).toLocaleString('vi-VN')} đ`;
+
+    for (const bot of dueBots.results) {
+      const claim = await env.DB.prepare(
+        `UPDATE telegram_bots
+         SET last_digest_date = ?
+         WHERE id = ? AND (last_digest_date IS NULL OR last_digest_date != ?)`
+      )
+        .bind(vnClock.dateKey, bot.id, vnClock.dateKey)
+        .run()
+        .catch(() => null);
+      if ((claim?.meta?.changes ?? 0) === 0) continue;
+
+      const [dayIn, dayOut, monthOut] = await Promise.all([
+        env.DB.prepare(
+          `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS cnt
+           FROM transactions
+           WHERE workspace_id = ? AND direction = 'in' AND is_test = 0 AND created_at >= ?`
+        )
+          .bind(bot.workspace_id, vnClock.dayStartUtcIso)
+          .first<{ total: number; cnt: number }>(),
+        env.DB.prepare(
+          `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS cnt
+           FROM transactions
+           WHERE workspace_id = ? AND direction = 'out' AND is_test = 0 AND created_at >= ?`
+        )
+          .bind(bot.workspace_id, vnClock.dayStartUtcIso)
+          .first<{ total: number; cnt: number }>(),
+        env.DB.prepare(
+          `SELECT COALESCE(SUM(amount), 0) AS total
+           FROM transactions
+           WHERE workspace_id = ? AND direction = 'out' AND is_test = 0 AND created_at >= ?`
+        )
+          .bind(bot.workspace_id, vnClock.monthStartUtcIso)
+          .first<{ total: number }>(),
+      ]);
+
+      const inAmt = Number(dayIn?.total ?? 0);
+      const inCnt = Number(dayIn?.cnt ?? 0);
+      const outAmt = Number(dayOut?.total ?? 0);
+      const outCnt = Number(dayOut?.cnt ?? 0);
+      if (inCnt + outCnt === 0) continue;
+
+      const net = inAmt - outAmt;
+      const lines = [
+        `<b>Tổng kết ngày ${vnClock.dateKey}</b>`,
+        `🟢 +${fmtVnd(inAmt)} (${inCnt})   🔴 -${fmtVnd(outAmt)} (${outCnt})`,
+        `Ròng hôm nay: <b>${net >= 0 ? '+' : ''}${fmtVnd(net)}</b>`,
+      ];
+
+      const budget = Number(bot.monthly_budget_vnd ?? 0);
+      if (budget > 0) {
+        const mOut = Number(monthOut?.total ?? 0);
+        const pct = Math.round((mOut / budget) * 100);
+        lines.push(`Hạn mức T${vnClock.month}: ${renderProgressBar(mOut / budget)} <b>${pct}%</b>`);
+      }
+
+      try {
+        const botToken = await decryptSecret(bot.bot_token_enc, env.MASTER_ENCRYPTION_KEY);
+        const chatIds = (bot.allowed_chat_ids || '')
+          .split(/[\s,;]+/)
+          .map((s) => s.trim())
+          .filter((s) => /^-?\d{4,24}$/.test(s));
+        for (const chatId of chatIds) {
+          await tgFetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'User-Agent': 'Comey-Telegram-Bot/1.0',
+            },
+            body: JSON.stringify({
+              chat_id: chatId,
+              parse_mode: 'HTML',
+              text: lines.join('\n'),
+              reply_markup: {
+                inline_keyboard: [
+                  [
+                    { text: '📊 Xem tháng', callback_data: 'cmd:stats:month', style: 'primary' },
+                    { text: '⌂ Menu', callback_data: 'cmd:home' },
+                  ],
+                ],
+              },
+            }),
+          });
+          sentDailyDigests++;
+        }
+      } catch {
+        // Best-effort digest delivery
+      }
+    }
+  }
+
   return {
     retriedWebhooks,
     expiredSessions,
     purgedQuarantine,
     purgedAuthSessions,
+    sentDailyDigests,
   };
 }

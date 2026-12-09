@@ -24,34 +24,59 @@ import type { BankAccount, TelegramBotItem } from '../lib/types';
 
 const BOT_COMMANDS: Array<{ cmd: string; example: string; desc: string }> = [
   {
+    cmd: '/start',
+    example: '/start',
+    desc: 'Mở Trung tâm điều khiển Comey Hub: Thu/Chi hôm nay, tiến độ hạn mức tháng, sổ nợ và toàn bộ nút chức năng.',
+  },
+  {
     cmd: '/bank',
     example: '/bank hoặc /bank cake',
-    desc: 'Mở bộ thẻ QR ngân hàng cá nhân (Vietcombank, Cake, Sacombank, MoMo, ZaloPay) và đổi ảnh QR ngay tại chỗ.',
+    desc: 'Mở bộ thẻ QR ngân hàng cá nhân (Vietcombank, Cake, Sacombank, MoMo, ZaloPay) và đổi ảnh QR tại chỗ.',
   },
   {
     cmd: '/qr',
     example: '/qr 80k DON102',
-    desc: 'Sinh ảnh VietQR theo số tiền (kèm nút chọn nhanh 1 chạm và tự động xóa ảnh khi tiền về).',
+    desc: 'Sinh ảnh VietQR theo số tiền (kèm chọn nhanh 1 chạm và tự động xóa ảnh khi tiền về).',
   },
   {
-    cmd: '/stats',
+    cmd: '/chi & /thu',
+    example: '/chi 35k bún bò',
+    desc: 'Ghi tay khoản chi tiền mặt hoặc ví ngoài trực tiếp vào sổ giao dịch (kèm nút Hoàn tác 1 chạm).',
+  },
+  {
+    cmd: '/split',
+    example: '/split 450k 3 lẩu',
+    desc: 'Chia bill nhóm tự động làm tròn nghìn đồng và sinh ngay mã VietQR cho từng người quét.',
+  },
+  {
+    cmd: '/no',
+    example: '/no Nam 150k cơm',
+    desc: 'Sổ nợ cá nhân phải thu (/no Tên ...) và phải trả (/no -Tên ...) kèm nút tạo QR đòi nợ & chốt xong.',
+  },
+  {
+    cmd: '/budget',
+    example: '/budget 5tr',
+    desc: 'Đặt hạn mức chi tiêu tháng, xem thanh tiến độ, định mức mỗi ngày và tự cảnh báo khi chạm 80% / 100%.',
+  },
+  {
+    cmd: '/link',
+    example: '/link 150k DON102',
+    desc: 'Tạo trang thanh toán Hosted Checkout (/p/...) có đếm ngược và tự xác nhận khi khách chuyển khoản.',
+  },
+  {
+    cmd: '/stats & /month',
     example: '/stats',
-    desc: 'Xem nhanh Thu, Chi và số dư ròng hôm nay (GMT+7), 7 ngày qua cùng QR đang chờ.',
+    desc: 'Phân tích 3 tab: Hôm nay & 7 ngày, Báo cáo Tháng này và Top 5 đối tác thu/chi 30 ngày qua.',
   },
   {
-    cmd: '/recent',
-    example: '/recent',
-    desc: 'Liệt kê 6 biến động tiền vào và tiền ra gần nhất (đã lọc gọn chuỗi NAPAS).',
+    cmd: '/export',
+    example: '/export month',
+    desc: 'Xuất và gửi trực tiếp file sao kê Excel (.CSV chuẩn UTF-8) ngay vào khung chat Telegram.',
   },
   {
-    cmd: '/check',
-    example: '/check DON102',
-    desc: 'Tra cứu tức thì một mã đơn hàng, mã phiên QR hoặc từ khóa chuyển khoản.',
-  },
-  {
-    cmd: '/banks',
-    example: '/banks',
-    desc: 'Xem và đổi tài khoản ngân hàng tự động mặc định trong Workspace.',
+    cmd: '/calc & /sys',
+    example: '/calc 125k * 3 + 40k',
+    desc: 'Máy tính tiền tệ hỗ trợ đơn vị k/tr/m (kèm nút tạo QR ngay) và bảng bật/tắt báo tiền, tổng kết 22h.',
   },
   {
     cmd: '/id',

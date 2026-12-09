@@ -1,4 +1,5 @@
 import {
+  createPaymentSession,
   decryptSecret,
   encryptSecret,
   extractCleanTransferMemo,
@@ -14,7 +15,9 @@ import { Hono } from 'hono';
 import type {
   BankAccountRow,
   PaymentSessionRow,
+  SoundboxRow,
   TelegramBotRow,
+  TelegramDebtRow,
   TelegramQrMessageRow,
   TransactionRow,
 } from '../db/types.js';
@@ -22,21 +25,37 @@ import type { AppContextEnv } from '../env.js';
 import { requireLiveAuth, requireScope, requireWorkspaceAuth } from '../middleware/auth.js';
 import { checkLocalRateLimit, getClientIp } from '../middleware/rateLimit.js';
 import { recordAuditLog } from '../services/audit.js';
+import {
+  buildTransactionsCsv,
+  evaluateVndExpression,
+  getVnClockInfo,
+  renderProgressBar,
+  sendTelegramDocument,
+} from '../services/telegramSuperBot.js';
 
 const TELEGRAM_BOT_TOKEN_REGEX = /^\d{4,20}:[A-Za-z0-9_-]{16,120}$/;
 const TELEGRAM_CHAT_ID_REGEX = /^-?\d{4,24}$/;
 const MAX_QR_AMOUNT_VND = 500_000_000_000;
 const VN_OFFSET_MS = 7 * 3600 * 1000;
-const BOT_COMMANDS_VERSION = 2;
+const BOT_COMMANDS_VERSION = 3;
 
 const BOT_MENU_COMMANDS: Array<{ command: string; description: string }> = [
-  { command: 'bank', description: 'QR ngân hàng cá nhân (VCB, Cake, Sacombank, MoMo, ZaloPay)' },
+  { command: 'start', description: 'Trung tâm điều khiển đa năng Comey' },
+  { command: 'bank', description: 'Bộ thẻ QR cá nhân (VCB, Cake, Sacombank, MoMo, ZaloPay)' },
   { command: 'qr', description: 'Tạo VietQR theo số tiền (VD: /qr 50k CAFE)' },
-  { command: 'stats', description: 'Thu chi hôm nay & 7 ngày' },
-  { command: 'recent', description: 'Giao dịch vào/ra gần nhất' },
-  { command: 'check', description: 'Tra cứu mã đơn / nội dung' },
-  { command: 'banks', description: 'Tài khoản kết nối tự động' },
-  { command: 'id', description: 'Chat ID & Link Web Comey' },
+  { command: 'chi', description: 'Ghi nhanh khoản chi ngoài (VD: /chi 35k bún bò)' },
+  { command: 'thu', description: 'Ghi nhanh khoản thu mặt (VD: /thu 200k bán đồ)' },
+  { command: 'split', description: 'Chia tiền nhóm kèm VietQR (VD: /split 450k 3 lẩu)' },
+  { command: 'no', description: 'Sổ nợ cá nhân (VD: /no Nam 150k cơm)' },
+  { command: 'budget', description: 'Đặt & theo dõi hạn mức chi tháng (VD: /budget 5tr)' },
+  { command: 'link', description: 'Tạo link trang thanh toán gửi khách (VD: /link 150k DON1)' },
+  { command: 'stats', description: 'Thống kê Thu/Chi, Tháng & Top đối tác' },
+  { command: 'recent', description: 'Sổ biến động vào/ra gần nhất' },
+  { command: 'export', description: 'Xuất file sao kê Excel (.CSV) ngay trong chat' },
+  { command: 'check', description: 'Tra cứu mã đơn / nội dung giao dịch' },
+  { command: 'calc', description: 'Máy tính tiền nhanh (VD: /calc 125k * 3 + 40k)' },
+  { command: 'sys', description: 'Tình trạng hệ thống, Loa & Bật/Tắt báo tiền' },
+  { command: 'id', description: 'Chat ID & Link mở Web Comey' },
 ];
 
 interface PersonalBankQrEntry {
@@ -318,7 +337,7 @@ function buildAdminIdView(chatId: string, baseUrl: string): TgView {
   }
   keyboard.push([
     { text: '🏦 QR Ngân hàng', callback_data: 'cmd:bank', style: 'success' },
-    { text: '📊 Thống kê', callback_data: 'cmd:stats', style: 'primary' },
+    { text: '⌂ Menu', callback_data: 'cmd:home', style: 'primary' },
   ]);
 
   return {
@@ -330,27 +349,552 @@ function buildAdminIdView(chatId: string, baseUrl: string): TgView {
   };
 }
 
-function buildCommandHelpView(chatId: string, baseUrl: string): TgView {
-  const hostLabel = baseUrl.replace(/^https?:\/\//i, '');
+async function buildSuperHomeView(
+  db: D1Database,
+  bot: TelegramBotRow,
+  baseUrl: string,
+  nowMs: number
+): Promise<TgView> {
+  const vn = getVnClockInfo(nowMs);
+  const [dayIn, dayOut, monthIn, monthOut, debtStats] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM transactions
+         WHERE workspace_id = ? AND direction = 'in' AND is_test = 0 AND created_at >= ?`
+      )
+      .bind(bot.workspace_id, vn.dayStartUtcIso)
+      .first<{ total: number }>(),
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM transactions
+         WHERE workspace_id = ? AND direction = 'out' AND is_test = 0 AND created_at >= ?`
+      )
+      .bind(bot.workspace_id, vn.dayStartUtcIso)
+      .first<{ total: number }>(),
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM transactions
+         WHERE workspace_id = ? AND direction = 'in' AND is_test = 0 AND created_at >= ?`
+      )
+      .bind(bot.workspace_id, vn.monthStartUtcIso)
+      .first<{ total: number }>(),
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM transactions
+         WHERE workspace_id = ? AND direction = 'out' AND is_test = 0 AND created_at >= ?`
+      )
+      .bind(bot.workspace_id, vn.monthStartUtcIso)
+      .first<{ total: number }>(),
+    db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN kind = 'receivable' THEN amount ELSE 0 END) AS rec_total,
+           SUM(CASE WHEN kind = 'receivable' THEN 1 ELSE 0 END) AS rec_cnt,
+           SUM(CASE WHEN kind = 'payable' THEN amount ELSE 0 END) AS pay_total
+         FROM telegram_debts
+         WHERE workspace_id = ? AND status = 'open'`
+      )
+      .bind(bot.workspace_id)
+      .first<{ rec_total: number | null; rec_cnt: number | null; pay_total: number | null }>()
+      .catch(() => null),
+  ]);
+
+  const dIn = Number(dayIn?.total ?? 0);
+  const dOut = Number(dayOut?.total ?? 0);
+  const mIn = Number(monthIn?.total ?? 0);
+  const mOut = Number(monthOut?.total ?? 0);
+  const mNet = mIn - mOut;
+  const budget = Number(bot.monthly_budget_vnd ?? 0);
+
+  const lines = [
+    `<b>Comey Hub</b> — ${vn.timeLabel} (${vn.dateKey})`,
+    `Hôm nay: 🟢 <b>+${formatVndPlain(dIn)}</b>  |  🔴 <b>-${formatVndPlain(dOut)}</b>`,
+  ];
+
+  if (budget > 0) {
+    const pct = Math.round((mOut / budget) * 100);
+    lines.push(
+      `Chi T${vn.month}: ${renderProgressBar(mOut / budget)} <b>${pct}%</b> (${formatVndPlain(mOut)} / ${formatVndPlain(budget)})`
+    );
+  } else {
+    lines.push(`Tháng ${vn.monthLabel}: Ròng <b>${formatSignedVnd(mNet)}</b>`);
+  }
+
+  const recCnt = Number(debtStats?.rec_cnt ?? 0);
+  const recTotal = Number(debtStats?.rec_total ?? 0);
+  const payTotal = Number(debtStats?.pay_total ?? 0);
+  if (recCnt > 0 || payTotal > 0) {
+    const debtParts: string[] = [];
+    if (recCnt > 0) debtParts.push(`Chờ thu ${formatVndPlain(recTotal)} (${recCnt})`);
+    if (payTotal > 0) debtParts.push(`Phải trả ${formatVndPlain(payTotal)}`);
+    lines.push(`Sổ nợ: ${debtParts.join(' | ')}`);
+  }
+
   const keyboard: TgInlineButton[][] = [
     [
-      { text: '🏦 QR Ngân hàng', callback_data: 'cmd:bank', style: 'success' },
-      { text: '+ VietQR theo tiền', callback_data: 'cmd:qrpad', style: 'success' },
+      { text: '🏦 Thẻ QR cá nhân', callback_data: 'cmd:bank', style: 'success' },
+      { text: '+ VietQR số tiền', callback_data: 'cmd:qrpad', style: 'success' },
+    ],
+    [
+      { text: '🔗 Tạo Link thu', callback_data: 'cmd:linkpad', style: 'primary' },
+      { text: '➗ Chia tiền nhóm', callback_data: 'cmd:splitpad', style: 'primary' },
     ],
     [
       { text: '📊 Thống kê', callback_data: 'cmd:stats', style: 'primary' },
-      { text: '⚡ Gần đây', callback_data: 'cmd:recent', style: 'primary' },
+      { text: '⚡ Biến động', callback_data: 'cmd:recent', style: 'primary' },
+    ],
+    [
+      { text: '📒 Sổ nợ', callback_data: 'cmd:debts' },
+      { text: '🎯 Hạn mức chi', callback_data: 'cmd:budget' },
+    ],
+    [
+      { text: '📥 Xuất CSV', callback_data: 'cmd:export' },
+      { text: '🛡 Hệ thống', callback_data: 'cmd:sys' },
+      ...(baseUrl.startsWith('https://')
+        ? [{ text: '↗ Web', url: baseUrl, style: 'primary' as const }]
+        : []),
     ],
   ];
-  if (baseUrl.startsWith('https://')) {
-    keyboard.push([{ text: '↗ Mở Web Comey', url: baseUrl, style: 'primary' }]);
+
+  return {
+    text: lines.join('\n'),
+    reply_markup: { inline_keyboard: keyboard },
+  };
+}
+
+function buildLinkPadView(): TgView {
+  return {
+    text: [
+      '<b>Tạo Link thanh toán trực tiếp</b>',
+      'Khách bấm link là có QR + đếm ngược tự động xác nhận.',
+      'Chọn nhanh hoặc gõ <code>/link 150k MÃ_ĐƠN</code>',
+    ].join('\n'),
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: '50.000 đ', callback_data: 'linkamt:50000', style: 'success' },
+          { text: '100.000 đ', callback_data: 'linkamt:100000', style: 'success' },
+          { text: '200.000 đ', callback_data: 'linkamt:200000', style: 'success' },
+        ],
+        [
+          { text: '500.000 đ', callback_data: 'linkamt:500000', style: 'primary' },
+          { text: '1.000.000 đ', callback_data: 'linkamt:1000000', style: 'primary' },
+        ],
+        [
+          { text: '⌂ Menu', callback_data: 'cmd:home' },
+          { text: '✕ Đóng', callback_data: 'delmsg', style: 'danger' },
+        ],
+      ],
+    },
+  };
+}
+
+function buildSplitPadView(): TgView {
+  return {
+    text: [
+      '<b>Chia tiền nhóm kèm VietQR</b>',
+      'Gõ: <code>/split TỔNG_TIỀN SỐ_NGƯỜI [NỘI_DUNG]</code>',
+      'VD: <code>/split 450k 3 lẩu nướng</code>',
+    ].join('\n'),
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: '200k ÷ 2', callback_data: 'splitn:200000:2:CHIA_BILL', style: 'success' },
+          { text: '300k ÷ 3', callback_data: 'splitn:300000:3:CHIA_BILL', style: 'success' },
+          { text: '500k ÷ 4', callback_data: 'splitn:500000:4:CHIA_BILL', style: 'primary' },
+        ],
+        [
+          { text: '⌂ Menu', callback_data: 'cmd:home' },
+          { text: '✕ Đóng', callback_data: 'delmsg', style: 'danger' },
+        ],
+      ],
+    },
+  };
+}
+
+function buildExportPadView(): TgView {
+  return {
+    text: [
+      '<b>Xuất file sao kê Excel (.CSV)</b>',
+      'Chọn khoảng thời gian để bot gửi file thẳng vào khung chat:',
+    ].join('\n'),
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: '📥 Tháng này', callback_data: 'exp:month', style: 'success' },
+          { text: '📥 7 ngày qua', callback_data: 'exp:7d', style: 'primary' },
+        ],
+        [
+          { text: '📥 Toàn bộ (500 GD)', callback_data: 'exp:all' },
+          { text: '⌂ Menu', callback_data: 'cmd:home' },
+        ],
+      ],
+    },
+  };
+}
+
+async function buildMonthlyStatsView(
+  db: D1Database,
+  bot: TelegramBotRow,
+  nowMs: number
+): Promise<TgView> {
+  const vn = getVnClockInfo(nowMs);
+  const [mIn, mOut, maxOut] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS cnt
+         FROM transactions
+         WHERE workspace_id = ? AND direction = 'in' AND is_test = 0 AND created_at >= ?`
+      )
+      .bind(bot.workspace_id, vn.monthStartUtcIso)
+      .first<{ total: number; cnt: number }>(),
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS cnt
+         FROM transactions
+         WHERE workspace_id = ? AND direction = 'out' AND is_test = 0 AND created_at >= ?`
+      )
+      .bind(bot.workspace_id, vn.monthStartUtcIso)
+      .first<{ total: number; cnt: number }>(),
+    db
+      .prepare(
+        `SELECT amount, content, receiver_name FROM transactions
+         WHERE workspace_id = ? AND direction = 'out' AND is_test = 0 AND created_at >= ?
+         ORDER BY amount DESC LIMIT 1`
+      )
+      .bind(bot.workspace_id, vn.monthStartUtcIso)
+      .first<{ amount: number; content: string; receiver_name: string | null }>(),
+  ]);
+
+  const inTotal = Number(mIn?.total ?? 0);
+  const inCnt = Number(mIn?.cnt ?? 0);
+  const outTotal = Number(mOut?.total ?? 0);
+  const outCnt = Number(mOut?.cnt ?? 0);
+  const net = inTotal - outTotal;
+  const avgDailyOut = Math.round(outTotal / Math.max(1, vn.day));
+  const budget = Number(bot.monthly_budget_vnd ?? 0);
+
+  const lines = [
+    `<b>Báo cáo Tháng ${vn.monthLabel}</b>`,
+    `🟢 Thu: <b>+${formatVndPlain(inTotal)}</b> (${inCnt} GD)`,
+    `🔴 Chi: <b>-${formatVndPlain(outTotal)}</b> (${outCnt} GD)`,
+    `Ròng: <b>${formatSignedVnd(net)}</b>  |  TB chi/ngày: <b>${formatVndPlain(avgDailyOut)}</b>`,
+  ];
+
+  if (maxOut?.amount) {
+    const label = maxOut.receiver_name || extractCleanTransferMemo(maxOut.content).slice(0, 28) || 'Khoản chi';
+    lines.push(`Chi lớn nhất: <b>${formatVndPlain(maxOut.amount)}</b> (${escHtml(label)})`);
+  }
+
+  if (budget > 0) {
+    const pct = Math.round((outTotal / budget) * 100);
+    const remain = Math.max(0, budget - outTotal);
+    lines.push('');
+    lines.push(`Hạn mức: ${renderProgressBar(outTotal / budget)} <b>${pct}%</b>`);
+    lines.push(
+      `Còn lại: <b>${formatVndPlain(remain)}</b> (${formatVndPlain(Math.round(remain / vn.daysRemainingInMonth))}/ngày)`
+    );
   }
 
   return {
-    text: [
-      `<b>Comey Admin</b> — ID <code>${escHtml(chatId)}</code>`,
-      `Web: <a href="${escHtml(baseUrl)}">${escHtml(hostLabel)}</a>`,
-    ].join('\n'),
+    text: lines.join('\n'),
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: 'Hôm nay', callback_data: 'cmd:stats' },
+          { text: 'Tháng này', callback_data: 'cmd:stats:month', style: 'primary' },
+          { text: 'Top Đối tác', callback_data: 'cmd:stats:top' },
+        ],
+        [
+          { text: '📥 Xuất CSV tháng', callback_data: 'exp:month', style: 'success' },
+          { text: '⌂ Menu', callback_data: 'cmd:home' },
+        ],
+      ],
+    },
+  };
+}
+
+async function buildTopCounterpartiesView(
+  db: D1Database,
+  workspaceId: string,
+  nowMs: number
+): Promise<TgView> {
+  const since30d = new Date(nowMs - 30 * 24 * 3600 * 1000).toISOString();
+  const [topIn, topOut] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COALESCE(NULLIF(TRIM(sender_name), ''), bank_code) AS label,
+                SUM(amount) AS total, COUNT(*) AS cnt
+         FROM transactions
+         WHERE workspace_id = ? AND direction = 'in' AND is_test = 0 AND created_at >= ?
+         GROUP BY label
+         ORDER BY total DESC
+         LIMIT 5`
+      )
+      .bind(workspaceId, since30d)
+      .all<{ label: string; total: number; cnt: number }>(),
+    db
+      .prepare(
+        `SELECT COALESCE(NULLIF(TRIM(receiver_name), ''), NULLIF(TRIM(content), ''), bank_code) AS label,
+                SUM(amount) AS total, COUNT(*) AS cnt
+         FROM transactions
+         WHERE workspace_id = ? AND direction = 'out' AND is_test = 0 AND created_at >= ?
+         GROUP BY label
+         ORDER BY total DESC
+         LIMIT 5`
+      )
+      .bind(workspaceId, since30d)
+      .all<{ label: string; total: number; cnt: number }>(),
+  ]);
+
+  const lines = ['<b>Top Đối tác (30 ngày qua)</b>', ''];
+  lines.push('<b>🟢 Chuyển vào nhiều nhất:</b>');
+  if (topIn.results.length === 0) {
+    lines.push('<i>Chưa có dữ liệu</i>');
+  } else {
+    topIn.results.forEach((r, idx) => {
+      lines.push(
+        `${idx + 1}. ${escHtml(r.label.slice(0, 28))} — <b>+${formatVndPlain(Number(r.total))}</b> (${r.cnt})`
+      );
+    });
+  }
+
+  lines.push('');
+  lines.push('<b>🔴 Chi tiêu nhiều nhất:</b>');
+  if (topOut.results.length === 0) {
+    lines.push('<i>Chưa có dữ liệu</i>');
+  } else {
+    topOut.results.forEach((r, idx) => {
+      lines.push(
+        `${idx + 1}. ${escHtml(extractCleanTransferMemo(r.label).slice(0, 28))} — <b>-${formatVndPlain(Number(r.total))}</b> (${r.cnt})`
+      );
+    });
+  }
+
+  return {
+    text: lines.join('\n'),
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: 'Hôm nay', callback_data: 'cmd:stats' },
+          { text: 'Tháng này', callback_data: 'cmd:stats:month' },
+          { text: 'Top Đối tác', callback_data: 'cmd:stats:top', style: 'primary' },
+        ],
+        [{ text: '⌂ Menu', callback_data: 'cmd:home' }],
+      ],
+    },
+  };
+}
+
+async function buildBudgetView(
+  db: D1Database,
+  bot: TelegramBotRow,
+  nowMs: number
+): Promise<TgView> {
+  const vn = getVnClockInfo(nowMs);
+  const spentRow = await db
+    .prepare(
+      `SELECT COALESCE(SUM(amount), 0) AS total
+       FROM transactions
+       WHERE workspace_id = ? AND direction = 'out' AND is_test = 0 AND created_at >= ?`
+    )
+    .bind(bot.workspace_id, vn.monthStartUtcIso)
+    .first<{ total: number }>();
+
+  const spent = Number(spentRow?.total ?? 0);
+  const budget = Number(bot.monthly_budget_vnd ?? 0);
+
+  const lines = [`<b>Hạn mức chi tiêu Tháng ${vn.monthLabel}</b>`];
+  if (budget > 0) {
+    const pct = Math.round((spent / budget) * 100);
+    const remain = budget - spent;
+    const perDay = Math.max(0, Math.round(remain / vn.daysRemainingInMonth));
+    lines.push(`Đã chi: <b>${formatVndPlain(spent)}</b> / <b>${formatVndPlain(budget)}</b> (${pct}%)`);
+    lines.push(`${renderProgressBar(spent / budget, 12)} ${pct >= 100 ? '🚨' : pct >= 80 ? '⚠️' : '✅'}`);
+    if (remain >= 0) {
+      lines.push(
+        `Còn lại: <b>${formatVndPlain(remain)}</b> (~<b>${formatVndPlain(perDay)}</b>/ngày trong ${vn.daysRemainingInMonth} ngày tới)`
+      );
+    } else {
+      lines.push(`🚨 Đã vượt hạn mức: <b>${formatVndPlain(Math.abs(remain))}</b>`);
+    }
+  } else {
+    lines.push(`Đã chi tháng này: <b>${formatVndPlain(spent)}</b>`);
+    lines.push('<i>Chưa đặt hạn mức. Chọn nhanh bên dưới hoặc gõ <code>/budget 5tr</code></i>');
+  }
+
+  return {
+    text: lines.join('\n'),
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: '3 triệu', callback_data: 'setbudget:3000000', ...(budget === 3_000_000 ? { style: 'success' as const } : {}) },
+          { text: '5 triệu', callback_data: 'setbudget:5000000', ...(budget === 5_000_000 ? { style: 'success' as const } : {}) },
+          { text: '10 triệu', callback_data: 'setbudget:10000000', ...(budget === 10_000_000 ? { style: 'success' as const } : {}) },
+        ],
+        [
+          { text: '15 triệu', callback_data: 'setbudget:15000000', ...(budget === 15_000_000 ? { style: 'primary' as const } : {}) },
+          { text: 'Tắt hạn mức', callback_data: 'setbudget:0', style: 'danger' },
+          { text: '⌂ Menu', callback_data: 'cmd:home' },
+        ],
+      ],
+    },
+  };
+}
+
+async function buildDebtsView(db: D1Database, workspaceId: string): Promise<TgView> {
+  const rows = await db
+    .prepare(
+      `SELECT * FROM telegram_debts
+       WHERE workspace_id = ? AND status = 'open'
+       ORDER BY created_at DESC
+       LIMIT 10`
+    )
+    .bind(workspaceId)
+    .all<TelegramDebtRow>()
+    .catch(() => ({ results: [] as TelegramDebtRow[] }));
+
+  const keyboard: TgInlineButton[][] = [];
+
+  if (rows.results.length === 0) {
+    keyboard.push([{ text: '⌂ Menu', callback_data: 'cmd:home', style: 'primary' }]);
+    return {
+      text: [
+        '<b>Sổ nợ cá nhân</b>',
+        'Không có khoản nợ nào đang mở.',
+        '',
+        'Ghi phải thu: <code>/no Nam 150k tiền cơm</code>',
+        'Ghi phải trả: <code>/no -Minh 200k tiền sân</code>',
+      ].join('\n'),
+      reply_markup: { inline_keyboard: keyboard },
+    };
+  }
+
+  let totalRec = 0;
+  let totalPay = 0;
+  const lines = [`<b>Sổ nợ đang mở (${rows.results.length})</b>`, ''];
+
+  rows.results.forEach((d, idx) => {
+    const isPay = d.kind === 'payable';
+    if (isPay) totalPay += d.amount;
+    else totalRec += d.amount;
+    const icon = isPay ? '🔴 Trả' : '🟢 Thu';
+    const noteSuffix = d.note ? ` — ${escHtml(d.note.slice(0, 32))}` : '';
+    lines.push(
+      `${idx + 1}. ${icon} <b>${escHtml(d.person_name)}</b>: <b>${formatVndPlain(d.amount)}</b>${noteSuffix}`
+    );
+
+    if (idx < 4) {
+      const btnRow: TgInlineButton[] = [];
+      if (!isPay) {
+        btnRow.push({
+          text: `📲 QR #${idx + 1} (${d.person_name.slice(0, 10)})`,
+          callback_data: `debtqr:${d.id}`,
+          style: 'success',
+        });
+      }
+      btnRow.push({
+        text: `✓ Xong #${idx + 1}`,
+        callback_data: `debtok:${d.id}`,
+        style: 'primary',
+      });
+      keyboard.push(btnRow);
+    }
+  });
+
+  lines.push('');
+  lines.push(
+    `Phải thu: <b>+${formatVndPlain(totalRec)}</b>  |  Phải trả: <b>-${formatVndPlain(totalPay)}</b>`
+  );
+  lines.push('<i>Thêm: <code>/no Tên 100k ghi chú</code> hoặc <code>/no -Tên 100k</code></i>');
+
+  keyboard.push([
+    { text: '↻ Làm mới', callback_data: 'cmd:debts', style: 'primary' },
+    { text: '⌂ Menu', callback_data: 'cmd:home' },
+  ]);
+
+  return {
+    text: lines.join('\n'),
+    reply_markup: { inline_keyboard: keyboard },
+  };
+}
+
+async function buildSystemView(
+  db: D1Database,
+  bot: TelegramBotRow,
+  baseUrl: string
+): Promise<TgView> {
+  const [bankStats, quarantineCnt, failedDlvCnt, soundboxRow] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN strict_auth = 1 THEN 1 ELSE 0 END) AS dkim_cnt
+         FROM bank_accounts WHERE workspace_id = ? AND enabled = 1`
+      )
+      .bind(bot.workspace_id)
+      .first<{ total: number; dkim_cnt: number | null }>(),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM quarantine_emails
+         WHERE workspace_id = ? AND status = 'quarantined'`
+      )
+      .bind(bot.workspace_id)
+      .first<{ cnt: number }>(),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM webhook_deliveries
+         WHERE workspace_id = ? AND status IN ('failed', 'retrying')`
+      )
+      .bind(bot.workspace_id)
+      .first<{ cnt: number }>(),
+    db
+      .prepare(
+        `SELECT name, enabled FROM soundboxes WHERE workspace_id = ? AND enabled = 1 LIMIT 1`
+      )
+      .bind(bot.workspace_id)
+      .first<Pick<SoundboxRow, 'name' | 'enabled'>>(),
+  ]);
+
+  const notifyOn = bot.notify_incoming === 1;
+  const digestOn = (bot.daily_digest_enabled ?? 1) === 1;
+
+  const lines = [
+    '<b>Trạng thái hệ thống Comey</b>',
+    `Ngân hàng bật: <b>${Number(bankStats?.total ?? 0)}</b> (Strict DKIM: ${Number(bankStats?.dkim_cnt ?? 0)})`,
+    `Email cách ly (Spoof/Lỗi): <b>${Number(quarantineCnt?.cnt ?? 0)}</b>`,
+    `Webhook chờ gửi lại / lỗi: <b>${Number(failedDlvCnt?.cnt ?? 0)}</b>`,
+    `Loa thu ngân POS: <b>${soundboxRow ? escHtml(soundboxRow.name) : 'Chưa bật'}</b>`,
+    `Báo biến động: <b>${notifyOn ? 'ĐANG BẬT' : 'TẠM TẮT'}</b>  |  Tổng kết 22h: <b>${digestOn ? 'BẬT' : 'TẮT'}</b>`,
+  ];
+
+  const keyboard: TgInlineButton[][] = [
+    [
+      {
+        text: notifyOn ? '🔔 Báo tiền: BẬT' : '🔕 Báo tiền: TẮT',
+        callback_data: 'toggle_notify',
+        style: notifyOn ? 'success' : 'danger',
+      },
+      {
+        text: digestOn ? '📅 Báo 22h: BẬT' : '📅 Báo 22h: TẮT',
+        callback_data: 'toggle_digest',
+        style: digestOn ? 'primary' : undefined,
+      },
+    ],
+    [
+      { text: '🏦 Tài khoản kết nối', callback_data: 'cmd:banks' },
+      ...(baseUrl.startsWith('https://')
+        ? [{ text: '↗ Mở Web', url: baseUrl, style: 'primary' as const }]
+        : []),
+    ],
+    [{ text: '⌂ Menu', callback_data: 'cmd:home' }],
+  ];
+
+  return {
+    text: lines.join('\n'),
     reply_markup: { inline_keyboard: keyboard },
   };
 }
@@ -520,10 +1064,15 @@ async function buildStatsView(
     reply_markup: {
       inline_keyboard: [
         [
-          { text: '↻ Làm mới', callback_data: 'cmd:stats', style: 'primary' },
-          { text: '⚡ Biến động', callback_data: 'cmd:recent' },
+          { text: 'Hôm nay', callback_data: 'cmd:stats', style: 'primary' },
+          { text: 'Tháng này', callback_data: 'cmd:stats:month' },
+          { text: 'Top Đối tác', callback_data: 'cmd:stats:top' },
         ],
-        [{ text: '+ Tạo VietQR nhanh', callback_data: 'cmd:qrpad', style: 'success' }],
+        [
+          { text: '↻ Làm mới', callback_data: 'cmd:stats', style: 'primary' },
+          { text: '+ Tạo QR', callback_data: 'cmd:qrpad', style: 'success' },
+          { text: '⌂ Menu', callback_data: 'cmd:home' },
+        ],
       ],
     },
   };
@@ -568,6 +1117,7 @@ async function buildRecentView(
       [
         { text: '📊 Thống kê', callback_data: 'cmd:stats', style: 'primary' },
         { text: '+ Tạo QR', callback_data: 'cmd:qrpad', style: 'success' },
+        { text: '⌂ Menu', callback_data: 'cmd:home' },
       ],
     ],
   };
@@ -1506,7 +2056,328 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       return false;
     };
 
-    // Handle inline button taps (colored buttons: delqr, chkqr, qramt, cmd:*, chk:*, setbank:*, delmsg)
+    const resolveDefaultBankAccount = async (): Promise<BankAccountRow | null> => {
+      if (bot.default_bank_account_id) {
+        const explicit = await c.env.DB.prepare(
+          `SELECT * FROM bank_accounts WHERE id = ? AND workspace_id = ? AND enabled = 1`
+        )
+          .bind(bot.default_bank_account_id, bot.workspace_id)
+          .first<BankAccountRow>();
+        if (explicit) return explicit;
+      }
+      return c.env.DB.prepare(
+        `SELECT * FROM bank_accounts WHERE workspace_id = ? AND enabled = 1 ORDER BY created_at ASC LIMIT 1`
+      )
+        .bind(bot.workspace_id)
+        .first<BankAccountRow>();
+    };
+
+    const recordManualTransaction = async (
+      targetChatId: string,
+      direction: 'in' | 'out',
+      amount: number,
+      memo: string
+    ) => {
+      const bankAccount = await resolveDefaultBankAccount();
+      if (!bankAccount) {
+        await callTelegramApi(fetchFn, botToken, 'sendMessage', {
+          chat_id: targetChatId,
+          parse_mode: 'HTML',
+          text: 'Cần có ít nhất 1 tài khoản trong Workspace trước khi ghi thu/chi.',
+        });
+        return;
+      }
+
+      const txRecordId = `tx_${randomHex(12)}`;
+      const txRef = `TG${randomHex(4).toUpperCase()}`;
+      const nowIso = new Date(nowMs).toISOString();
+      const cleanMemo = memo.trim().slice(0, 160) || (direction === 'out' ? 'Chi tiền mặt' : 'Thu tiền mặt');
+      const isOut = direction === 'out';
+
+      await c.env.DB.prepare(
+        `INSERT INTO transactions (
+          id, workspace_id, bank_account_id, idempotency_key,
+          bank_code, bank_bin, bank_tx_id, account_number, direction, amount, currency,
+          content, occurred_at, sender_account, sender_name, sender_bank,
+          receiver_account, receiver_name, receiver_bank,
+          source, raw_hash, auth_status, is_test, created_at
+        ) VALUES (?, ?, ?, ?, 'CASH', '000000', ?, ?, ?, ?, 'VND', ?, ?, ?, ?, ?, ?, ?, ?, 'telegram_manual', ?, 'verified', 0, ?)`
+      )
+        .bind(
+          txRecordId,
+          bot.workspace_id,
+          bankAccount.id,
+          `tg_manual_${txRecordId}`,
+          txRef,
+          bankAccount.account_number,
+          direction,
+          amount,
+          cleanMemo,
+          nowIso,
+          isOut ? 'CASH' : null,
+          isOut ? bankAccount.account_name : 'Tiền mặt / Ví ngoài',
+          'CASH',
+          isOut ? null : 'CASH',
+          isOut ? cleanMemo.slice(0, 48) : bankAccount.account_name,
+          'CASH',
+          await sha256Hex(`manual:${txRecordId}`),
+          nowIso
+        )
+        .run();
+
+      const lines = [
+        `${isOut ? '🔴' : '🟢'} <b>${isOut ? '-' : '+'}${formatVndPlain(amount)}</b>  TIỀN MẶT`,
+        `<code>${escHtml(cleanMemo)}</code>`,
+      ];
+
+      const budgetLimit = Number(bot.monthly_budget_vnd ?? 0);
+      if (isOut && budgetLimit > 0) {
+        const vn = getVnClockInfo(nowMs);
+        const spentRow = await c.env.DB.prepare(
+          `SELECT COALESCE(SUM(amount), 0) AS total
+           FROM transactions
+           WHERE workspace_id = ? AND direction = 'out' AND is_test = 0 AND created_at >= ?`
+        )
+          .bind(bot.workspace_id, vn.monthStartUtcIso)
+          .first<{ total: number }>();
+        const spent = Number(spentRow?.total ?? 0);
+        const pct = Math.round((spent / budgetLimit) * 100);
+        if (pct >= 100) {
+          lines.push(`🚨 Vượt hạn mức tháng: <b>${pct}%</b> (${formatVndPlain(spent)} / ${formatVndPlain(budgetLimit)})`);
+        } else if (pct >= 80) {
+          lines.push(`⚠️ Đã dùng <b>${pct}%</b> hạn mức chi tháng`);
+        }
+      }
+
+      await callTelegramApi(fetchFn, botToken, 'sendMessage', {
+        chat_id: targetChatId,
+        parse_mode: 'HTML',
+        text: lines.join('\n'),
+        reply_markup: {
+          inline_keyboard: [
+            [
+              { text: '↶ Hoàn tác', callback_data: `undo_tx:${txRecordId}`, style: 'danger' },
+              { text: '📊 Thống kê', callback_data: 'cmd:stats', style: 'primary' },
+            ],
+          ],
+        },
+      });
+    };
+
+    const sendSplitQrToChat = async (
+      targetChatId: string,
+      totalAmount: number,
+      peopleCount: number,
+      rawNote: string
+    ) => {
+      const safePeople = Math.max(2, Math.min(50, Math.floor(peopleCount)));
+      const perPerson = Math.max(1_000, Math.ceil(totalAmount / safePeople / 1_000) * 1_000);
+      const cleanNote =
+        sanitizeTransferNote(rawNote, 24).toUpperCase() || `CHIA${safePeople}NG`;
+      const bankAccount = await resolveDefaultBankAccount();
+      if (!bankAccount) {
+        await callTelegramApi(fetchFn, botToken, 'sendMessage', {
+          chat_id: targetChatId,
+          parse_mode: 'HTML',
+          text: 'Chưa có tài khoản ngân hàng nào để tạo QR chia tiền.',
+        });
+        return;
+      }
+
+      const bankMeta = getBankMetadata(bankAccount.bank_code);
+      const bankLabel = bankMeta?.shortName ?? bankAccount.bank_code;
+      const qrPngUrl = `${baseUrl}/qr?bank=${encodeURIComponent(bankAccount.bank_code)}&acc=${encodeURIComponent(bankAccount.account_number)}&amount=${perPerson}&des=${encodeURIComponent(cleanNote)}&format=png`;
+      const caption = [
+        `<b>Chia bill: ${formatVndPlain(perPerson)} / người</b>`,
+        `Tổng ${formatVndPlain(totalAmount)} ÷ ${safePeople} người — ${escHtml(bankLabel)} <code>${escHtml(bankAccount.account_number)}</code>`,
+        `ND: <code>${escHtml(cleanNote)}</code>`,
+      ].join('\n');
+
+      const shortCbNote = cleanNote.replace(/[:\s]+/g, '_').slice(0, 14);
+      const reply_markup: TgReplyMarkup = {
+        inline_keyboard: [
+          [2, 3, 4, 5].map((n) => ({
+            text: `÷${n}`,
+            callback_data: `splitn:${totalAmount}:${n}:${shortCbNote}`,
+            ...(n === safePeople ? { style: 'success' as const } : {}),
+          })),
+          [{ text: '✕ Xóa QR', callback_data: 'delqr', style: 'danger' }],
+        ],
+      };
+
+      const photoRes = await callTelegramApi<{ message_id?: number }>(
+        fetchFn,
+        botToken,
+        'sendPhoto',
+        {
+          chat_id: targetChatId,
+          photo: qrPngUrl,
+          caption,
+          parse_mode: 'HTML',
+          reply_markup,
+        }
+      );
+
+      if (photoRes.ok && typeof photoRes.result?.message_id === 'number') {
+        const qrId = `tgqr_${randomHex(10)}`;
+        const createdIso = new Date(nowMs).toISOString();
+        const expiresIso = new Date(nowMs + 24 * 3600 * 1000).toISOString();
+        await c.env.DB.prepare(
+          `INSERT INTO telegram_qr_messages (
+            id, workspace_id, bot_id, bank_account_id, chat_id, message_id,
+            expected_amount, transfer_note, status, expires_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+        )
+          .bind(
+            qrId,
+            bot.workspace_id,
+            bot.id,
+            bankAccount.id,
+            targetChatId,
+            photoRes.result.message_id,
+            perPerson,
+            cleanNote,
+            expiresIso,
+            createdIso
+          )
+          .run()
+          .catch(() => {});
+      }
+    };
+
+    const createAndSendCheckoutLink = async (
+      targetChatId: string,
+      amount: number,
+      rawOrderCode: string
+    ) => {
+      const bankAccount = await resolveDefaultBankAccount();
+      if (!bankAccount) {
+        await callTelegramApi(fetchFn, botToken, 'sendMessage', {
+          chat_id: targetChatId,
+          parse_mode: 'HTML',
+          text: 'Chưa có tài khoản ngân hàng nào để tạo link thanh toán.',
+        });
+        return;
+      }
+
+      const orderCode =
+        sanitizeTransferNote(rawOrderCode, 32).replace(/\s+/g, '').toUpperCase() ||
+        `CM${nowMs.toString().slice(-6)}`;
+
+      const session = createPaymentSession({
+        orderCode,
+        bankCode: bankAccount.bank_code,
+        bankBin: bankAccount.bank_bin,
+        accountNumber: bankAccount.account_number,
+        accountName: bankAccount.account_name,
+        expectedAmount: amount,
+        ttlSeconds: 3600,
+      });
+
+      await c.env.DB.prepare(
+        `INSERT INTO payment_sessions (
+          id, workspace_id, bank_account_id, short_id, order_code,
+          bank_code, bank_bin, account_number, account_name,
+          expected_amount, received_amount, exact_match_only, status,
+          overpaid, excess_amount, missing_amount,
+          expires_at, is_test, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'pending', 0, 0, ?, ?, 0, ?, ?)`
+      )
+        .bind(
+          session.id,
+          bot.workspace_id,
+          bankAccount.id,
+          session.shortId,
+          session.orderCode,
+          session.bankCode,
+          session.bankBin,
+          session.accountNumber,
+          session.accountName,
+          session.expectedAmount,
+          session.missingAmount,
+          session.expiresAt,
+          session.createdAt,
+          session.updatedAt
+        )
+        .run();
+
+      const checkoutUrl = `${baseUrl}/p/${session.shortId}`;
+      const keyboard: TgInlineButton[][] = [];
+      if (checkoutUrl.startsWith('https://')) {
+        keyboard.push([{ text: '↗ Mở trang thanh toán', url: checkoutUrl, style: 'primary' }]);
+      }
+      keyboard.push([
+        { text: '↻ Kiểm tra', callback_data: `chksess:${session.id}`, style: 'success' },
+        { text: '✕ Hủy link', callback_data: `cancelsess:${session.id}`, style: 'danger' },
+      ]);
+      keyboard.push([{ text: '⌂ Menu', callback_data: 'cmd:home' }]);
+
+      await callTelegramApi(fetchFn, botToken, 'sendMessage', {
+        chat_id: targetChatId,
+        parse_mode: 'HTML',
+        text: [
+          `<b>Link thu tiền: ${formatVndPlain(amount)}</b>`,
+          `Mã đơn: <code>${escHtml(session.orderCode)}</code>  |  Hiệu lực: 60 phút`,
+          `Link gửi khách: <a href="${escHtml(checkoutUrl)}">${escHtml(checkoutUrl)}</a>`,
+        ].join('\n'),
+        reply_markup: { inline_keyboard: keyboard },
+      });
+    };
+
+    const exportCsvToChat = async (
+      targetChatId: string,
+      range: 'month' | '7d' | 'all'
+    ) => {
+      const vn = getVnClockInfo(nowMs);
+      const sinceIso =
+        range === 'month'
+          ? vn.monthStartUtcIso
+          : range === '7d'
+            ? new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString()
+            : null;
+
+      const rows = sinceIso
+        ? await c.env.DB.prepare(
+            `SELECT * FROM transactions
+             WHERE workspace_id = ? AND is_test = 0 AND created_at >= ?
+             ORDER BY created_at DESC
+             LIMIT 500`
+          )
+            .bind(bot.workspace_id, sinceIso)
+            .all<TransactionRow>()
+        : await c.env.DB.prepare(
+            `SELECT * FROM transactions
+             WHERE workspace_id = ? AND is_test = 0
+             ORDER BY created_at DESC
+             LIMIT 500`
+          )
+            .bind(bot.workspace_id)
+            .all<TransactionRow>();
+
+      const csv = buildTransactionsCsv(rows.results);
+      let inSum = 0;
+      let outSum = 0;
+      for (const r of rows.results) {
+        if (r.direction === 'out') outSum += r.amount;
+        else inSum += r.amount;
+      }
+      const rangeLabel =
+        range === 'month' ? `Tháng ${vn.monthLabel}` : range === '7d' ? '7 ngày qua' : 'Toàn bộ';
+      const filename = `comey-saoke-${range}-${vn.dateKey}.csv`;
+
+      await sendTelegramDocument(fetchFn, botToken, {
+        chatId: targetChatId,
+        filename,
+        content: csv,
+        mimeType: 'text/csv;charset=utf-8',
+        caption: [
+          `<b>Sao kê ${rangeLabel}</b> (${rows.results.length} GD)`,
+          `🟢 +${formatVndPlain(inSum)}   🔴 -${formatVndPlain(outSum)}`,
+        ].join('\n'),
+      });
+    };
+
+    // Handle inline button taps (colored Super-Bot buttons)
     const cb = update?.callback_query;
     if (cb?.id) {
       const cbChatId = cb.message?.chat?.id !== undefined ? String(cb.message.chat.id) : null;
@@ -1518,6 +2389,289 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
         await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
           callback_query_id: cb.id,
           text: 'Chưa cấp quyền',
+        });
+        return c.json({ ok: true });
+      }
+
+      const editOrSendView = async (view: TgView, toast?: string) => {
+        const isPhotoMsg = Array.isArray(cb.message?.photo) && cb.message.photo.length > 0;
+        if (isPhotoMsg && typeof cbMessageId === 'number') {
+          await callTelegramApi(fetchFn, botToken, 'deleteMessage', {
+            chat_id: cbChatId,
+            message_id: cbMessageId,
+          });
+          await callTelegramApi(fetchFn, botToken, 'sendMessage', {
+            chat_id: cbChatId,
+            parse_mode: 'HTML',
+            text: view.text,
+            reply_markup: view.reply_markup,
+          });
+        } else if (typeof cbMessageId === 'number') {
+          await callTelegramApi(fetchFn, botToken, 'editMessageText', {
+            chat_id: cbChatId,
+            message_id: cbMessageId,
+            parse_mode: 'HTML',
+            text: view.text,
+            reply_markup: view.reply_markup,
+          });
+        }
+        await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+          callback_query_id: cb.id,
+          ...(toast ? { text: toast } : {}),
+        });
+      };
+
+      if (cbData === 'cmd:home') {
+        await editOrSendView(await buildSuperHomeView(c.env.DB, bot, baseUrl, nowMs));
+        return c.json({ ok: true });
+      }
+
+      if (cbData === 'cmd:linkpad') {
+        await editOrSendView(buildLinkPadView());
+        return c.json({ ok: true });
+      }
+
+      if (cbData === 'cmd:splitpad') {
+        await editOrSendView(buildSplitPadView());
+        return c.json({ ok: true });
+      }
+
+      if (cbData === 'cmd:export') {
+        await editOrSendView(buildExportPadView());
+        return c.json({ ok: true });
+      }
+
+      if (cbData === 'cmd:debts') {
+        await editOrSendView(await buildDebtsView(c.env.DB, bot.workspace_id));
+        return c.json({ ok: true });
+      }
+
+      if (cbData === 'cmd:budget') {
+        await editOrSendView(await buildBudgetView(c.env.DB, bot, nowMs));
+        return c.json({ ok: true });
+      }
+
+      if (cbData === 'cmd:sys') {
+        await editOrSendView(await buildSystemView(c.env.DB, bot, baseUrl));
+        return c.json({ ok: true });
+      }
+
+      if (cbData === 'cmd:stats:month') {
+        await editOrSendView(await buildMonthlyStatsView(c.env.DB, bot, nowMs), 'Báo cáo tháng');
+        return c.json({ ok: true });
+      }
+
+      if (cbData === 'cmd:stats:top') {
+        await editOrSendView(await buildTopCounterpartiesView(c.env.DB, bot.workspace_id, nowMs), 'Top 30 ngày');
+        return c.json({ ok: true });
+      }
+
+      if (cbData.startsWith('setbudget:')) {
+        const nextBudget = Math.max(0, Math.floor(Number(cbData.slice(10)) || 0));
+        await c.env.DB.prepare(
+          `UPDATE telegram_bots SET monthly_budget_vnd = ?, updated_at = ? WHERE id = ?`
+        )
+          .bind(nextBudget, new Date(nowMs).toISOString(), bot.id)
+          .run();
+        const updatedBot: TelegramBotRow = { ...bot, monthly_budget_vnd: nextBudget };
+        await editOrSendView(
+          await buildBudgetView(c.env.DB, updatedBot, nowMs),
+          nextBudget > 0 ? `Đã đặt hạn mức ${formatVndPlain(nextBudget)}` : 'Đã tắt hạn mức tháng'
+        );
+        return c.json({ ok: true });
+      }
+
+      if (cbData === 'toggle_notify' || cbData === 'toggle_digest') {
+        const nextNotify =
+          cbData === 'toggle_notify' ? (bot.notify_incoming === 1 ? 0 : 1) : bot.notify_incoming;
+        const nextDigest =
+          cbData === 'toggle_digest'
+            ? (bot.daily_digest_enabled ?? 1) === 1
+              ? 0
+              : 1
+            : (bot.daily_digest_enabled ?? 1);
+        await c.env.DB.prepare(
+          `UPDATE telegram_bots
+           SET notify_incoming = ?, daily_digest_enabled = ?, updated_at = ?
+           WHERE id = ?`
+        )
+          .bind(nextNotify, nextDigest, new Date(nowMs).toISOString(), bot.id)
+          .run();
+        const updatedBot: TelegramBotRow = {
+          ...bot,
+          notify_incoming: nextNotify,
+          daily_digest_enabled: nextDigest,
+        };
+        await editOrSendView(
+          await buildSystemView(c.env.DB, updatedBot, baseUrl),
+          cbData === 'toggle_notify'
+            ? nextNotify === 1
+              ? 'Đã bật báo biến động'
+              : 'Đã tạm tắt báo biến động'
+            : nextDigest === 1
+              ? 'Đã bật tổng kết 22h'
+              : 'Đã tắt tổng kết 22h'
+        );
+        return c.json({ ok: true });
+      }
+
+      if (cbData.startsWith('undo_tx:')) {
+        const targetTxId = cbData.slice(8).trim();
+        const del = await c.env.DB.prepare(
+          `DELETE FROM transactions WHERE id = ? AND workspace_id = ? AND source = 'telegram_manual'`
+        )
+          .bind(targetTxId, bot.workspace_id)
+          .run();
+        const removed = (del.meta?.changes ?? 0) > 0;
+        if (typeof cbMessageId === 'number') {
+          await callTelegramApi(fetchFn, botToken, 'editMessageText', {
+            chat_id: cbChatId,
+            message_id: cbMessageId,
+            parse_mode: 'HTML',
+            text: removed ? '<i>↶ Đã hoàn tác &amp; xóa giao dịch ghi tay.</i>' : '<i>Giao dịch đã được xóa trước đó.</i>',
+          });
+        }
+        await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+          callback_query_id: cb.id,
+          text: removed ? 'Đã hoàn tác' : 'Không tìm thấy',
+        });
+        return c.json({ ok: true });
+      }
+
+      if (cbData.startsWith('quickchi:')) {
+        const amt = parseTelegramAmountToken(cbData.slice(9));
+        if (amt) {
+          await recordManualTransaction(cbChatId, 'out', amt, 'Chi từ máy tính /calc');
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: `Đã ghi chi -${formatVndPlain(amt)}`,
+          });
+          return c.json({ ok: true });
+        }
+      }
+
+      if (cbData.startsWith('splitn:')) {
+        const segs = cbData.slice(7).split(':');
+        const tot = Number(segs[0] || 0);
+        const cnt = Number(segs[1] || 2);
+        const noteStr = segs.slice(2).join(' ') || 'CHIA BILL';
+        if (Number.isSafeInteger(tot) && tot >= 1000 && Number.isFinite(cnt) && cnt >= 2) {
+          if (typeof cbMessageId === 'number') {
+            await callTelegramApi(fetchFn, botToken, 'deleteMessage', {
+              chat_id: cbChatId,
+              message_id: cbMessageId,
+            });
+          }
+          await sendSplitQrToChat(cbChatId, tot, cnt, noteStr);
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: `Đã chia ${cnt} người`,
+          });
+          return c.json({ ok: true });
+        }
+      }
+
+      if (cbData.startsWith('linkamt:')) {
+        const amt = parseTelegramAmountToken(cbData.slice(8));
+        if (amt) {
+          if (typeof cbMessageId === 'number') {
+            await callTelegramApi(fetchFn, botToken, 'deleteMessage', {
+              chat_id: cbChatId,
+              message_id: cbMessageId,
+            });
+          }
+          await createAndSendCheckoutLink(cbChatId, amt, '');
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: `Đã tạo link ${formatVndPlain(amt)}`,
+          });
+          return c.json({ ok: true });
+        }
+      }
+
+      if (cbData.startsWith('chksess:') || cbData.startsWith('cancelsess:')) {
+        const isCancel = cbData.startsWith('cancelsess:');
+        const sessId = cbData.slice(isCancel ? 11 : 8).trim();
+        const sess = await c.env.DB.prepare(
+          `SELECT * FROM payment_sessions WHERE id = ? AND workspace_id = ?`
+        )
+          .bind(sessId, bot.workspace_id)
+          .first<PaymentSessionRow>();
+        if (!sess) {
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: 'Không tìm thấy phiên thanh toán',
+          });
+          return c.json({ ok: true });
+        }
+        if (isCancel && (sess.status === 'pending' || sess.status === 'underpaid')) {
+          const nowIso = new Date(nowMs).toISOString();
+          await c.env.DB.prepare(
+            `UPDATE payment_sessions SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ?`
+          )
+            .bind(nowIso, nowIso, sess.id)
+            .run();
+          if (typeof cbMessageId === 'number') {
+            await callTelegramApi(fetchFn, botToken, 'editMessageText', {
+              chat_id: cbChatId,
+              message_id: cbMessageId,
+              parse_mode: 'HTML',
+              text: `<i>✕ Đã hủy link thanh toán <code>${escHtml(sess.order_code)}</code> (${formatVndPlain(sess.expected_amount)}).</i>`,
+            });
+          }
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: 'Đã hủy link',
+          });
+          return c.json({ ok: true });
+        }
+        await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+          callback_query_id: cb.id,
+          text:
+            sess.status === 'paid'
+              ? `✓ ĐÃ THANH TOÁN ${formatVndPlain(sess.received_amount)}!`
+              : `Trạng thái: ${sess.status.toUpperCase()} (${formatVndPlain(sess.received_amount)}/${formatVndPlain(sess.expected_amount)})`,
+        });
+        return c.json({ ok: true });
+      }
+
+      if (cbData.startsWith('debtok:')) {
+        const debtId = cbData.slice(7).trim();
+        await c.env.DB.prepare(
+          `UPDATE telegram_debts SET status = 'settled', settled_at = ? WHERE id = ? AND workspace_id = ?`
+        )
+          .bind(new Date(nowMs).toISOString(), debtId, bot.workspace_id)
+          .run()
+          .catch(() => {});
+        await editOrSendView(await buildDebtsView(c.env.DB, bot.workspace_id), '✓ Đã chốt xong khoản nợ');
+        return c.json({ ok: true });
+      }
+
+      if (cbData.startsWith('debtqr:')) {
+        const debtId = cbData.slice(7).trim();
+        const debt = await c.env.DB.prepare(
+          `SELECT * FROM telegram_debts WHERE id = ? AND workspace_id = ?`
+        )
+          .bind(debtId, bot.workspace_id)
+          .first<TelegramDebtRow>()
+          .catch(() => null);
+        if (debt) {
+          const note = sanitizeTransferNote(`${debt.person_name} ${debt.note}`, 40).toUpperCase();
+          await sendVietQrToChat(cbChatId, debt.amount, note);
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: `Đã tạo QR thu ${debt.person_name}`,
+          });
+          return c.json({ ok: true });
+        }
+      }
+
+      if (cbData === 'exp:month' || cbData === 'exp:7d' || cbData === 'exp:all') {
+        const range = cbData === 'exp:7d' ? '7d' : cbData === 'exp:all' ? 'all' : 'month';
+        await exportCsvToChat(cbChatId, range);
+        await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+          callback_query_id: cb.id,
+          text: 'Đã gửi file CSV',
         });
         return c.json({ ok: true });
       }
@@ -1847,7 +3001,169 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
     }
 
     if (cmd === 'start' || cmd === 'help') {
-      const view = buildCommandHelpView(chatId, baseUrl);
+      const view = await buildSuperHomeView(c.env.DB, bot, baseUrl, nowMs);
+      await replyText(view.text, view.reply_markup);
+      return c.json({ ok: true });
+    }
+
+    if (cmd === 'chi' || cmd === 'thu') {
+      const parts = argsText.split(/\s+/).filter(Boolean);
+      const amount = parts[0] ? parseTelegramAmountToken(parts[0]) : null;
+      if (!amount) {
+        await replyText(
+          cmd === 'chi'
+            ? 'Ghi khoản chi: <code>/chi SỐ_TIỀN [NỘI_DUNG]</code>\nVD: <code>/chi 35k bún bò</code>'
+            : 'Ghi khoản thu: <code>/thu SỐ_TIỀN [NỘI_DUNG]</code>\nVD: <code>/thu 200k bán đồ</code>'
+        );
+        return c.json({ ok: true });
+      }
+      await recordManualTransaction(chatId, cmd === 'chi' ? 'out' : 'in', amount, parts.slice(1).join(' '));
+      return c.json({ ok: true });
+    }
+
+    if (cmd === 'split') {
+      const parts = argsText.split(/\s+/).filter(Boolean);
+      const total = parts[0] ? parseTelegramAmountToken(parts[0]) : null;
+      const people = parts[1] ? Number.parseInt(parts[1], 10) : NaN;
+      if (!total || !Number.isFinite(people) || people < 2 || people > 50) {
+        const view = buildSplitPadView();
+        await replyText(view.text, view.reply_markup);
+        return c.json({ ok: true });
+      }
+      await sendSplitQrToChat(chatId, total, people, parts.slice(2).join(' '));
+      return c.json({ ok: true });
+    }
+
+    if (cmd === 'link' || cmd === 'pay') {
+      const parts = argsText.split(/\s+/).filter(Boolean);
+      const amount = parts[0] ? parseTelegramAmountToken(parts[0]) : null;
+      if (!amount) {
+        const view = buildLinkPadView();
+        await replyText(view.text, view.reply_markup);
+        return c.json({ ok: true });
+      }
+      await createAndSendCheckoutLink(chatId, amount, parts.slice(1).join(' '));
+      return c.json({ ok: true });
+    }
+
+    if (cmd === 'no' || cmd === 'debt') {
+      if (!argsText) {
+        const view = await buildDebtsView(c.env.DB, bot.workspace_id);
+        await replyText(view.text, view.reply_markup);
+        return c.json({ ok: true });
+      }
+      const parts = argsText.split(/\s+/).filter(Boolean);
+      const rawName = parts[0] ?? '';
+      const amount = parts[1] ? parseTelegramAmountToken(parts[1]) : null;
+      if (!rawName || !amount) {
+        await replyText(
+          'Phải thu: <code>/no Nam 150k tiền cơm</code>\nPhải trả: <code>/no -Minh 200k tiền sân</code>'
+        );
+        return c.json({ ok: true });
+      }
+      const isPayable = rawName.startsWith('-');
+      const personName = rawName.replace(/^-+/, '').trim().slice(0, 48) || 'Khách';
+      const note = parts.slice(2).join(' ').trim().slice(0, 100);
+      const debtId = `dbt_${randomHex(8)}`;
+      await c.env.DB.prepare(
+        `INSERT INTO telegram_debts (id, workspace_id, kind, person_name, amount, note, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'open', ?)`
+      )
+        .bind(
+          debtId,
+          bot.workspace_id,
+          isPayable ? 'payable' : 'receivable',
+          personName,
+          amount,
+          note,
+          new Date(nowMs).toISOString()
+        )
+        .run();
+
+      const btnRow: TgInlineButton[] = [];
+      if (!isPayable) {
+        btnRow.push({ text: '📲 Tạo QR thu', callback_data: `debtqr:${debtId}`, style: 'success' });
+      }
+      btnRow.push({ text: '✓ Đã xong', callback_data: `debtok:${debtId}`, style: 'primary' });
+
+      await replyText(
+        [
+          `${isPayable ? '🔴 Phải trả' : '🟢 Phải thu'} <b>${escHtml(personName)}</b>: <b>${formatVndPlain(amount)}</b>`,
+          ...(note ? [`<code>${escHtml(note)}</code>`] : []),
+        ].join('\n'),
+        {
+          inline_keyboard: [btnRow, [{ text: '📒 Xem sổ nợ', callback_data: 'cmd:debts' }]],
+        }
+      );
+      return c.json({ ok: true });
+    }
+
+    if (cmd === 'budget') {
+      const arg = argsText.trim().toLowerCase();
+      if (arg) {
+        const nextBudget =
+          arg === 'off' || arg === 'tat' || arg === '0' ? 0 : parseTelegramAmountToken(arg);
+        if (nextBudget !== null) {
+          await c.env.DB.prepare(
+            `UPDATE telegram_bots SET monthly_budget_vnd = ?, updated_at = ? WHERE id = ?`
+          )
+            .bind(nextBudget, new Date(nowMs).toISOString(), bot.id)
+            .run();
+          const updatedBot: TelegramBotRow = { ...bot, monthly_budget_vnd: nextBudget };
+          const view = await buildBudgetView(c.env.DB, updatedBot, nowMs);
+          await replyText(view.text, view.reply_markup);
+          return c.json({ ok: true });
+        }
+      }
+      const view = await buildBudgetView(c.env.DB, bot, nowMs);
+      await replyText(view.text, view.reply_markup);
+      return c.json({ ok: true });
+    }
+
+    if (cmd === 'month') {
+      const view = await buildMonthlyStatsView(c.env.DB, bot, nowMs);
+      await replyText(view.text, view.reply_markup);
+      return c.json({ ok: true });
+    }
+
+    if (cmd === 'export') {
+      const arg = argsText.trim().toLowerCase();
+      const range: 'month' | '7d' | 'all' =
+        arg === '7d' || arg === 'week' ? '7d' : arg === 'all' ? 'all' : 'month';
+      await exportCsvToChat(chatId, range);
+      return c.json({ ok: true });
+    }
+
+    if (cmd === 'calc') {
+      if (!argsText) {
+        await replyText(
+          'Máy tính tiền nhanh: <code>/calc 125k * 3 + 40k</code> hoặc <code>/calc 1.5tr / 4</code>'
+        );
+        return c.json({ ok: true });
+      }
+      const res = evaluateVndExpression(argsText);
+      if (res === null) {
+        await replyText(`Không tính được biểu thức <code>${escHtml(argsText)}</code>.`);
+        return c.json({ ok: true });
+      }
+      const absVal = Math.abs(res);
+      const kb: TgInlineButton[][] = [];
+      if (absVal >= 1_000 && absVal <= MAX_QR_AMOUNT_VND) {
+        kb.push([
+          { text: `+ QR ${formatVndPlain(absVal)}`, callback_data: `qramt:${absVal}`, style: 'success' },
+          { text: `🔴 Ghi chi`, callback_data: `quickchi:${absVal}`, style: 'danger' },
+        ]);
+      }
+      kb.push([{ text: '⌂ Menu', callback_data: 'cmd:home' }]);
+      await replyText(
+        `🧮 <code>${escHtml(argsText)}</code>\n= <b>${formatVndPlain(res)}</b>`,
+        { inline_keyboard: kb }
+      );
+      return c.json({ ok: true });
+    }
+
+    if (cmd === 'sys') {
+      const view = await buildSystemView(c.env.DB, bot, baseUrl);
       await replyText(view.text, view.reply_markup);
       return c.json({ ok: true });
     }
@@ -1908,7 +3224,7 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       return c.json({ ok: true });
     }
 
-    const helpView = buildCommandHelpView(chatId, baseUrl);
+    const helpView = await buildSuperHomeView(c.env.DB, bot, baseUrl, nowMs);
     await replyText(`Không có lệnh <code>/${escHtml(cmd)}</code>.\n\n${helpView.text}`, helpView.reply_markup);
     return c.json({ ok: true });
   });
