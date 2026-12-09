@@ -6,13 +6,7 @@ import {
 } from '../db/types.js';
 import type { Env } from '../env.js';
 import { isSandboxWebhookUrl } from '../security/urlGuard.js';
-import {
-  getVnClockInfo,
-  renderProgressBar,
-  stripCustomEmojisFromPayload,
-  TG_BTN_ICON,
-  TG_EMOJI,
-} from './telegramSuperBot.js';
+import { getVnClockInfo, renderProgressBar } from './telegramSuperBot.js';
 import {
   createAndScheduleDelivery,
   processPendingWebhookRetries,
@@ -199,18 +193,18 @@ export async function runScheduledMaintenance(
 
       const net = inAmt - outAmt;
       const lines = [
-        `${TG_EMOJI.CALENDAR} <b>Tổng kết ngày ${vnClock.dateKey}</b>`,
+        `<b>Tổng kết ngày ${vnClock.dateKey}</b>`,
         '',
-        `${TG_EMOJI.INFLOW} Thu: <b>+${fmtVnd(inAmt)}</b> (${inCnt} GD)`,
-        `${TG_EMOJI.OUTFLOW} Chi: <b>-${fmtVnd(outAmt)}</b> (${outCnt} GD)`,
-        `${TG_EMOJI.MONEY} Ròng: <b>${net >= 0 ? '+' : ''}${fmtVnd(net)}</b>`,
+        `Thu: <b>+${fmtVnd(inAmt)}</b> (${inCnt} GD)`,
+        `Chi: <b>-${fmtVnd(outAmt)}</b> (${outCnt} GD)`,
+        `Ròng: <b>${net >= 0 ? '+' : ''}${fmtVnd(net)}</b>`,
       ];
 
       const budget = Number(bot.monthly_budget_vnd ?? 0);
       if (budget > 0) {
         const mOut = Number(monthOut?.total ?? 0);
         const pct = Math.round((mOut / budget) * 100);
-        lines.push(`${TG_EMOJI.TARGET} Hạn mức T${vnClock.month}: <code>${renderProgressBar(mOut / budget)}</code> <b>${pct}%</b>`);
+        lines.push(`Hạn mức T${vnClock.month}: <code>${renderProgressBar(mOut / budget)}</code> <b>${pct}%</b>`);
       }
 
       try {
@@ -220,46 +214,26 @@ export async function runScheduledMaintenance(
           .map((s) => s.trim())
           .filter((s) => /^-?\d{4,24}$/.test(s));
         for (const chatId of chatIds) {
-          const payload: Record<string, unknown> = {
-            chat_id: chatId,
-            parse_mode: 'HTML',
-            text: lines.join('\n'),
-            reply_markup: {
-              inline_keyboard: [
-                [
-                  {
-                    text: 'Báo cáo tháng',
-                    callback_data: 'cmd:stats:month',
-                    style: 'primary',
-                    icon_custom_emoji_id: TG_BTN_ICON.STATS,
-                  },
-                  {
-                    text: 'Menu',
-                    callback_data: 'cmd:home',
-                    icon_custom_emoji_id: TG_BTN_ICON.HOME,
-                  },
-                ],
-              ],
-            },
-          };
-          const resp = await tgFetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          await tgFetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'User-Agent': 'Comey-Telegram-Bot/1.0',
             },
-            body: JSON.stringify(payload),
-          });
-          if (resp.status === 400) {
-            await tgFetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'User-Agent': 'Comey-Telegram-Bot/1.0',
+            body: JSON.stringify({
+              chat_id: chatId,
+              parse_mode: 'HTML',
+              text: lines.join('\n'),
+              reply_markup: {
+                inline_keyboard: [
+                  [
+                    { text: 'Báo cáo tháng', callback_data: 'cmd:stats:month', style: 'primary' },
+                    { text: 'Menu', callback_data: 'cmd:home' },
+                  ],
+                ],
               },
-              body: JSON.stringify(stripCustomEmojisFromPayload(payload)),
-            });
-          }
+            }),
+          });
           sentDailyDigests++;
         }
       } catch {

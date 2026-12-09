@@ -31,9 +31,6 @@ import {
   getVnClockInfo,
   renderProgressBar,
   sendTelegramDocument,
-  stripCustomEmojisFromPayload,
-  TG_BTN_ICON,
-  TG_EMOJI,
 } from '../services/telegramSuperBot.js';
 
 const TELEGRAM_BOT_TOKEN_REGEX = /^\d{4,20}:[A-Za-z0-9_-]{16,120}$/;
@@ -274,16 +271,16 @@ async function callTelegramApi<T = unknown>(
   method: string,
   payload?: Record<string, unknown>
 ): Promise<{ ok: boolean; status: number; result?: T; description?: string }> {
-  const sendOnce = async (bodyPayload?: Record<string, unknown>) => {
+  try {
     const url = `https://api.telegram.org/bot${botToken}/${method}`;
-    const init: RequestInit = bodyPayload
+    const init: RequestInit = payload
       ? {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'User-Agent': 'Comey-Telegram-Bot/1.0',
           },
-          body: JSON.stringify(bodyPayload),
+          body: JSON.stringify(payload),
         }
       : {
           method: 'GET',
@@ -301,28 +298,6 @@ async function callTelegramApi<T = unknown>(
       result: data?.result,
       description: data?.description,
     };
-  };
-
-  try {
-    const first = await sendOnce(payload);
-    if (!first.ok && first.status === 400 && payload) {
-      const serialized = JSON.stringify(payload);
-      const hasBtnIcons = serialized.includes('"icon_custom_emoji_id"');
-      const hasTextEmojis = serialized.includes('<tg-emoji');
-      if (hasBtnIcons || hasTextEmojis) {
-        const desc = String(first.description || '').toUpperCase();
-        if (hasBtnIcons && desc.includes('BUTTON_CUSTOM_EMOJI')) {
-          const btnFallback = await sendOnce(
-            stripCustomEmojisFromPayload(payload, { buttonsOnly: true })
-          );
-          if (btnFallback.ok || btnFallback.status !== 400 || !hasTextEmojis) {
-            return btnFallback;
-          }
-        }
-        return await sendOnce(stripCustomEmojisFromPayload(payload, { buttonsOnly: false }));
-      }
-    }
-    return first;
   } catch (err) {
     return {
       ok: false,
@@ -337,7 +312,6 @@ interface TgInlineButton {
   callback_data?: string;
   url?: string;
   style?: 'primary' | 'success' | 'danger';
-  icon_custom_emoji_id?: string;
 }
 
 interface TgReplyMarkup {
@@ -353,34 +327,18 @@ function buildAdminIdView(chatId: string, baseUrl: string): TgView {
   const hostLabel = baseUrl.replace(/^https?:\/\//i, '');
   const keyboard: TgInlineButton[][] = [];
   if (baseUrl.startsWith('https://')) {
-    keyboard.push([
-      {
-        text: 'Mở Web',
-        url: baseUrl,
-        style: 'primary',
-        icon_custom_emoji_id: TG_BTN_ICON.EXTERNAL,
-      },
-    ]);
+    keyboard.push([{ text: 'Mở Web ↗', url: baseUrl, style: 'primary' }]);
   }
   keyboard.push([
-    {
-      text: 'QR cá nhân',
-      callback_data: 'cmd:bank',
-      style: 'success',
-      icon_custom_emoji_id: TG_BTN_ICON.CARD,
-    },
-    {
-      text: 'Menu',
-      callback_data: 'cmd:home',
-      icon_custom_emoji_id: TG_BTN_ICON.HOME,
-    },
+    { text: 'QR cá nhân', callback_data: 'cmd:bank', style: 'success' },
+    { text: 'Menu', callback_data: 'cmd:home' },
   ]);
 
   return {
     text: [
-      `${TG_EMOJI.BRAND} <b>Comey</b>`,
-      `${TG_EMOJI.ID_BADGE} ID: <code>${escHtml(chatId)}</code>`,
-      `${TG_EMOJI.GLOBE} Web: <a href="${escHtml(baseUrl)}">${escHtml(hostLabel)}</a>`,
+      '<b>Comey</b>',
+      `ID: <code>${escHtml(chatId)}</code>`,
+      `Web: <a href="${escHtml(baseUrl)}">${escHtml(hostLabel)}</a>`,
     ].join('\n'),
     reply_markup: { inline_keyboard: keyboard },
   };
@@ -448,19 +406,19 @@ async function buildSuperHomeView(
   const budget = Number(bot.monthly_budget_vnd ?? 0);
 
   const lines = [
-    `${TG_EMOJI.BRAND} <b>Comey</b>  |  ${vn.timeLabel} (${vn.dateKey})`,
+    `<b>Comey</b>  |  ${vn.timeLabel} (${vn.dateKey})`,
     '',
-    `${TG_EMOJI.INFLOW} Thu hôm nay: <b>+${formatVndPlain(dIn)}</b>`,
-    `${TG_EMOJI.OUTFLOW} Chi hôm nay: <b>-${formatVndPlain(dOut)}</b>`,
+    `Thu hôm nay: <b>+${formatVndPlain(dIn)}</b>`,
+    `Chi hôm nay: <b>-${formatVndPlain(dOut)}</b>`,
   ];
 
   if (budget > 0) {
     const pct = Math.round((mOut / budget) * 100);
     lines.push(
-      `${TG_EMOJI.TARGET} Hạn mức T${vn.month}: <code>${renderProgressBar(mOut / budget)}</code> <b>${pct}%</b> (${formatVndPlain(mOut)} / ${formatVndPlain(budget)})`
+      `Hạn mức T${vn.month}: <code>${renderProgressBar(mOut / budget)}</code> <b>${pct}%</b> (${formatVndPlain(mOut)} / ${formatVndPlain(budget)})`
     );
   } else {
-    lines.push(`${TG_EMOJI.MONEY} Ròng tháng ${vn.monthLabel}: <b>${formatSignedVnd(mNet)}</b>`);
+    lines.push(`Ròng tháng ${vn.monthLabel}: <b>${formatSignedVnd(mNet)}</b>`);
   }
 
   const recCnt = Number(debtStats?.rec_cnt ?? 0);
@@ -470,71 +428,29 @@ async function buildSuperHomeView(
     const debtParts: string[] = [];
     if (recCnt > 0) debtParts.push(`Chờ thu ${formatVndPlain(recTotal)} (${recCnt})`);
     if (payTotal > 0) debtParts.push(`Phải trả ${formatVndPlain(payTotal)}`);
-    lines.push(`${TG_EMOJI.NOTE} Sổ nợ: ${debtParts.join('  |  ')}`);
+    lines.push(`Sổ nợ: ${debtParts.join('  |  ')}`);
   }
 
   const keyboard: TgInlineButton[][] = [
     [
-      {
-        text: 'QR cá nhân',
-        callback_data: 'cmd:bank',
-        style: 'success',
-        icon_custom_emoji_id: TG_BTN_ICON.CARD,
-      },
-      {
-        text: 'Tạo VietQR',
-        callback_data: 'cmd:qrpad',
-        style: 'primary',
-        icon_custom_emoji_id: TG_BTN_ICON.QR,
-      },
+      { text: 'QR cá nhân', callback_data: 'cmd:bank', style: 'success' },
+      { text: 'Tạo VietQR', callback_data: 'cmd:qrpad', style: 'primary' },
     ],
     [
-      {
-        text: 'Biến động',
-        callback_data: 'cmd:recent',
-        icon_custom_emoji_id: TG_BTN_ICON.BOLT,
-      },
-      {
-        text: 'Thống kê',
-        callback_data: 'cmd:stats',
-        icon_custom_emoji_id: TG_BTN_ICON.STATS,
-      },
+      { text: 'Biến động', callback_data: 'cmd:recent' },
+      { text: 'Thống kê', callback_data: 'cmd:stats' },
     ],
     [
-      {
-        text: 'Link thu tiền',
-        callback_data: 'cmd:linkpad',
-        icon_custom_emoji_id: TG_BTN_ICON.LINK,
-      },
-      {
-        text: 'Chia hóa đơn',
-        callback_data: 'cmd:splitpad',
-        icon_custom_emoji_id: TG_BTN_ICON.USERS,
-      },
+      { text: 'Link thu tiền', callback_data: 'cmd:linkpad' },
+      { text: 'Chia hóa đơn', callback_data: 'cmd:splitpad' },
     ],
     [
-      {
-        text: 'Sổ nợ',
-        callback_data: 'cmd:debts',
-        icon_custom_emoji_id: TG_BTN_ICON.BOOK,
-      },
-      {
-        text: 'Hạn mức',
-        callback_data: 'cmd:budget',
-        icon_custom_emoji_id: TG_BTN_ICON.TARGET,
-      },
+      { text: 'Sổ nợ', callback_data: 'cmd:debts' },
+      { text: 'Hạn mức', callback_data: 'cmd:budget' },
     ],
     [
-      {
-        text: 'Sao kê CSV',
-        callback_data: 'cmd:export',
-        icon_custom_emoji_id: TG_BTN_ICON.DOWNLOAD,
-      },
-      {
-        text: 'Hệ thống',
-        callback_data: 'cmd:sys',
-        icon_custom_emoji_id: TG_BTN_ICON.SHIELD,
-      },
+      { text: 'Sao kê CSV', callback_data: 'cmd:export' },
+      { text: 'Hệ thống', callback_data: 'cmd:sys' },
     ],
   ];
 
@@ -547,7 +463,7 @@ async function buildSuperHomeView(
 function buildLinkPadView(): TgView {
   return {
     text: [
-      `${TG_EMOJI.LINK} <b>Link thu tiền</b>`,
+      '<b>Link thu tiền</b>',
       'Chọn mức tiền hoặc gõ <code>/link 150k MÃ_ĐƠN</code>',
     ].join('\n'),
     reply_markup: {
@@ -562,13 +478,8 @@ function buildLinkPadView(): TgView {
           { text: '1.000.000 đ', callback_data: 'linkamt:1000000' },
         ],
         [
-          { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
-          {
-            text: 'Đóng',
-            callback_data: 'delmsg',
-            style: 'danger',
-            icon_custom_emoji_id: TG_BTN_ICON.CLOSE,
-          },
+          { text: 'Menu', callback_data: 'cmd:home' },
+          { text: 'Đóng', callback_data: 'delmsg', style: 'danger' },
         ],
       ],
     },
@@ -578,7 +489,7 @@ function buildLinkPadView(): TgView {
 function buildSplitPadView(): TgView {
   return {
     text: [
-      `${TG_EMOJI.USERS} <b>Chia hóa đơn</b>`,
+      '<b>Chia hóa đơn</b>',
       'Cú pháp: <code>/split TỔNG_TIỀN SỐ_NGƯỜI [NỘI_DUNG]</code>',
       'Ví dụ: <code>/split 450k 3 lẩu</code>',
     ].join('\n'),
@@ -590,13 +501,8 @@ function buildSplitPadView(): TgView {
           { text: '500k / 4', callback_data: 'splitn:500000:4:CHIA_BILL' },
         ],
         [
-          { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
-          {
-            text: 'Đóng',
-            callback_data: 'delmsg',
-            style: 'danger',
-            icon_custom_emoji_id: TG_BTN_ICON.CLOSE,
-          },
+          { text: 'Menu', callback_data: 'cmd:home' },
+          { text: 'Đóng', callback_data: 'delmsg', style: 'danger' },
         ],
       ],
     },
@@ -606,31 +512,18 @@ function buildSplitPadView(): TgView {
 function buildExportPadView(): TgView {
   return {
     text: [
-      `${TG_EMOJI.DOWNLOAD} <b>Sao kê CSV</b>`,
+      '<b>Sao kê CSV</b>',
       'Chọn kỳ dữ liệu để gửi file trực tiếp vào khung chat:',
     ].join('\n'),
     reply_markup: {
       inline_keyboard: [
         [
-          {
-            text: 'Tháng này',
-            callback_data: 'exp:month',
-            style: 'primary',
-            icon_custom_emoji_id: TG_BTN_ICON.DOWNLOAD,
-          },
-          {
-            text: '7 ngày qua',
-            callback_data: 'exp:7d',
-            icon_custom_emoji_id: TG_BTN_ICON.CALENDAR,
-          },
+          { text: 'Tháng này', callback_data: 'exp:month', style: 'primary' },
+          { text: '7 ngày qua', callback_data: 'exp:7d' },
         ],
         [
-          {
-            text: 'Toàn bộ (500 GD)',
-            callback_data: 'exp:all',
-            icon_custom_emoji_id: TG_BTN_ICON.BOOK,
-          },
-          { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+          { text: 'Toàn bộ (500 GD)', callback_data: 'exp:all' },
+          { text: 'Menu', callback_data: 'cmd:home' },
         ],
       ],
     },
@@ -679,26 +572,26 @@ async function buildMonthlyStatsView(
   const budget = Number(bot.monthly_budget_vnd ?? 0);
 
   const lines = [
-    `${TG_EMOJI.CALENDAR} <b>Báo cáo tháng ${vn.monthLabel}</b>`,
+    `<b>Báo cáo tháng ${vn.monthLabel}</b>`,
     '',
-    `${TG_EMOJI.INFLOW} Thu: <b>+${formatVndPlain(inTotal)}</b> (${inCnt} GD)`,
-    `${TG_EMOJI.OUTFLOW} Chi: <b>-${formatVndPlain(outTotal)}</b> (${outCnt} GD)`,
-    `${TG_EMOJI.MONEY} Ròng: <b>${formatSignedVnd(net)}</b>`,
-    `${TG_EMOJI.STATS} Trung bình chi: <b>${formatVndPlain(avgDailyOut)}/ngày</b>`,
+    `Thu: <b>+${formatVndPlain(inTotal)}</b> (${inCnt} GD)`,
+    `Chi: <b>-${formatVndPlain(outTotal)}</b> (${outCnt} GD)`,
+    `Ròng: <b>${formatSignedVnd(net)}</b>`,
+    `Trung bình chi: <b>${formatVndPlain(avgDailyOut)}/ngày</b>`,
   ];
 
   if (maxOut?.amount) {
     const label = maxOut.receiver_name || extractCleanTransferMemo(maxOut.content).slice(0, 28) || 'Khoản chi';
-    lines.push(`${TG_EMOJI.CHART_DOWN} Chi lớn nhất: <b>${formatVndPlain(maxOut.amount)}</b> (${escHtml(label)})`);
+    lines.push(`Chi lớn nhất: <b>${formatVndPlain(maxOut.amount)}</b> (${escHtml(label)})`);
   }
 
   if (budget > 0) {
     const pct = Math.round((outTotal / budget) * 100);
     const remain = Math.max(0, budget - outTotal);
     lines.push('');
-    lines.push(`${TG_EMOJI.TARGET} Hạn mức: <code>${renderProgressBar(outTotal / budget)}</code> <b>${pct}%</b>`);
+    lines.push(`Hạn mức: <code>${renderProgressBar(outTotal / budget)}</code> <b>${pct}%</b>`);
     lines.push(
-      `${TG_EMOJI.CASH} Còn lại: <b>${formatVndPlain(remain)}</b> (${formatVndPlain(Math.round(remain / vn.daysRemainingInMonth))}/ngày)`
+      `Còn lại: <b>${formatVndPlain(remain)}</b> (${formatVndPlain(Math.round(remain / vn.daysRemainingInMonth))}/ngày)`
     );
   }
 
@@ -708,22 +601,12 @@ async function buildMonthlyStatsView(
       inline_keyboard: [
         [
           { text: 'Hôm nay', callback_data: 'cmd:stats' },
-          {
-            text: 'Tháng này',
-            callback_data: 'cmd:stats:month',
-            style: 'primary',
-            icon_custom_emoji_id: TG_BTN_ICON.CONFIRM,
-          },
+          { text: '✓ Tháng này', callback_data: 'cmd:stats:month', style: 'primary' },
           { text: 'Đối tác', callback_data: 'cmd:stats:top' },
         ],
         [
-          {
-            text: 'Xuất CSV tháng',
-            callback_data: 'exp:month',
-            style: 'success',
-            icon_custom_emoji_id: TG_BTN_ICON.DOWNLOAD,
-          },
-          { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+          { text: 'Xuất CSV tháng', callback_data: 'exp:month', style: 'success' },
+          { text: 'Menu', callback_data: 'cmd:home' },
         ],
       ],
     },
@@ -763,8 +646,8 @@ async function buildTopCounterpartiesView(
       .all<{ label: string; total: number; cnt: number }>(),
   ]);
 
-  const lines = [`${TG_EMOJI.USERS} <b>Đối tác lớn nhất (30 ngày)</b>`, ''];
-  lines.push(`${TG_EMOJI.CHART_UP} <b>Tiền vào nhiều nhất</b>`);
+  const lines = ['<b>Đối tác lớn nhất (30 ngày)</b>', ''];
+  lines.push('<b>Tiền vào nhiều nhất</b>');
   if (topIn.results.length === 0) {
     lines.push('<i>Chưa có dữ liệu</i>');
   } else {
@@ -776,7 +659,7 @@ async function buildTopCounterpartiesView(
   }
 
   lines.push('');
-  lines.push(`${TG_EMOJI.CHART_DOWN} <b>Tiền ra nhiều nhất</b>`);
+  lines.push('<b>Tiền ra nhiều nhất</b>');
   if (topOut.results.length === 0) {
     lines.push('<i>Chưa có dữ liệu</i>');
   } else {
@@ -794,16 +677,11 @@ async function buildTopCounterpartiesView(
         [
           { text: 'Hôm nay', callback_data: 'cmd:stats' },
           { text: 'Tháng này', callback_data: 'cmd:stats:month' },
-          {
-            text: 'Đối tác',
-            callback_data: 'cmd:stats:top',
-            style: 'primary',
-            icon_custom_emoji_id: TG_BTN_ICON.CONFIRM,
-          },
+          { text: '✓ Đối tác', callback_data: 'cmd:stats:top', style: 'primary' },
         ],
         [
-          { text: 'Làm mới', callback_data: 'cmd:stats:top', icon_custom_emoji_id: TG_BTN_ICON.REFRESH },
-          { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+          { text: 'Làm mới', callback_data: 'cmd:stats:top' },
+          { text: 'Menu', callback_data: 'cmd:home' },
         ],
       ],
     },
@@ -828,52 +706,58 @@ async function buildBudgetView(
   const spent = Number(spentRow?.total ?? 0);
   const budget = Number(bot.monthly_budget_vnd ?? 0);
 
-  const lines = [`${TG_EMOJI.TARGET} <b>Hạn mức chi tháng ${vn.monthLabel}</b>`, ''];
+  const lines = [`<b>Hạn mức chi tháng ${vn.monthLabel}</b>`, ''];
   if (budget > 0) {
     const pct = Math.round((spent / budget) * 100);
     const remain = budget - spent;
     const perDay = Math.max(0, Math.round(remain / vn.daysRemainingInMonth));
-    lines.push(`${TG_EMOJI.OUTFLOW} Đã chi: <b>${formatVndPlain(spent)}</b> / <b>${formatVndPlain(budget)}</b> (${pct}%)`);
+    lines.push(`Đã chi: <b>${formatVndPlain(spent)}</b> / <b>${formatVndPlain(budget)}</b> (${pct}%)`);
     lines.push(`<code>${renderProgressBar(spent / budget, 12)}</code>`);
     if (remain >= 0) {
       lines.push(
-        `${TG_EMOJI.MONEY} Còn lại: <b>${formatVndPlain(remain)}</b> (~<b>${formatVndPlain(perDay)}</b>/ngày trong ${vn.daysRemainingInMonth} ngày tới)`
+        `Còn lại: <b>${formatVndPlain(remain)}</b> (~<b>${formatVndPlain(perDay)}</b>/ngày trong ${vn.daysRemainingInMonth} ngày tới)`
       );
     } else {
-      lines.push(`${TG_EMOJI.WARNING} Đã vượt hạn mức: <b>${formatVndPlain(Math.abs(remain))}</b>`);
+      lines.push(`Đã vượt hạn mức: <b>${formatVndPlain(Math.abs(remain))}</b>`);
     }
   } else {
-    lines.push(`${TG_EMOJI.OUTFLOW} Đã chi tháng này: <b>${formatVndPlain(spent)}</b>`);
+    lines.push(`Đã chi tháng này: <b>${formatVndPlain(spent)}</b>`);
     lines.push('<i>Chưa đặt hạn mức. Chọn mức bên dưới hoặc gõ <code>/budget 5tr</code></i>');
   }
-
-  const mkBudgetBtn = (label: string, val: number): TgInlineButton => ({
-    text: label,
-    callback_data: `setbudget:${val}`,
-    ...(budget === val
-      ? { style: 'success' as const, icon_custom_emoji_id: TG_BTN_ICON.CONFIRM }
-      : {}),
-  });
 
   return {
     text: lines.join('\n'),
     reply_markup: {
       inline_keyboard: [
         [
-          mkBudgetBtn('3 triệu', 3_000_000),
-          mkBudgetBtn('5 triệu', 5_000_000),
-          mkBudgetBtn('10 triệu', 10_000_000),
+          {
+            text: `${budget === 3_000_000 ? '✓ ' : ''}3 triệu`,
+            callback_data: 'setbudget:3000000',
+            ...(budget === 3_000_000 ? { style: 'success' as const } : {}),
+          },
+          {
+            text: `${budget === 5_000_000 ? '✓ ' : ''}5 triệu`,
+            callback_data: 'setbudget:5000000',
+            ...(budget === 5_000_000 ? { style: 'success' as const } : {}),
+          },
+          {
+            text: `${budget === 10_000_000 ? '✓ ' : ''}10 triệu`,
+            callback_data: 'setbudget:10000000',
+            ...(budget === 10_000_000 ? { style: 'success' as const } : {}),
+          },
         ],
         [
-          mkBudgetBtn('15 triệu', 15_000_000),
+          {
+            text: `${budget === 15_000_000 ? '✓ ' : ''}15 triệu`,
+            callback_data: 'setbudget:15000000',
+            ...(budget === 15_000_000 ? { style: 'success' as const } : {}),
+          },
           {
             text: 'Tắt hạn mức',
             callback_data: 'setbudget:0',
-            ...(budget > 0
-              ? { style: 'danger' as const, icon_custom_emoji_id: TG_BTN_ICON.CLOSE }
-              : {}),
+            ...(budget > 0 ? { style: 'danger' as const } : {}),
           },
-          { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+          { text: 'Menu', callback_data: 'cmd:home' },
         ],
       ],
     },
@@ -895,16 +779,14 @@ async function buildDebtsView(db: D1Database, workspaceId: string): Promise<TgVi
   const keyboard: TgInlineButton[][] = [];
 
   if (rows.results.length === 0) {
-    keyboard.push([
-      { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
-    ]);
+    keyboard.push([{ text: 'Menu', callback_data: 'cmd:home' }]);
     return {
       text: [
-        `${TG_EMOJI.NOTE} <b>Sổ nợ cá nhân</b>`,
+        '<b>Sổ nợ cá nhân</b>',
         'Không có khoản nợ đang mở.',
         '',
-        `${TG_EMOJI.INFLOW} Phải thu: <code>/no Nam 150k tiền cơm</code>`,
-        `${TG_EMOJI.OUTFLOW} Phải trả: <code>/no -Minh 200k tiền sân</code>`,
+        'Phải thu: <code>/no Nam 150k tiền cơm</code>',
+        'Phải trả: <code>/no -Minh 200k tiền sân</code>',
       ].join('\n'),
       reply_markup: { inline_keyboard: keyboard },
     };
@@ -912,16 +794,16 @@ async function buildDebtsView(db: D1Database, workspaceId: string): Promise<TgVi
 
   let totalRec = 0;
   let totalPay = 0;
-  const lines = [`${TG_EMOJI.NOTE} <b>Sổ nợ đang mở (${rows.results.length})</b>`, ''];
+  const lines = [`<b>Sổ nợ đang mở (${rows.results.length})</b>`, ''];
 
   rows.results.forEach((d, idx) => {
     const isPay = d.kind === 'payable';
     if (isPay) totalPay += d.amount;
     else totalRec += d.amount;
-    const leadIcon = isPay ? TG_EMOJI.OUTFLOW : TG_EMOJI.INFLOW;
+    const tag = isPay ? '[Trả]' : '[Thu]';
     const noteSuffix = d.note ? ` — ${escHtml(d.note.slice(0, 32))}` : '';
     lines.push(
-      `${leadIcon} ${idx + 1}. <b>${escHtml(d.person_name)}</b>: <b>${formatVndPlain(d.amount)}</b>${noteSuffix}`
+      `${idx + 1}. ${tag} <b>${escHtml(d.person_name)}</b>: <b>${formatVndPlain(d.amount)}</b>${noteSuffix}`
     );
 
     if (idx < 4) {
@@ -931,14 +813,12 @@ async function buildDebtsView(db: D1Database, workspaceId: string): Promise<TgVi
           text: `QR #${idx + 1} (${d.person_name.slice(0, 10)})`,
           callback_data: `debtqr:${d.id}`,
           style: 'primary',
-          icon_custom_emoji_id: TG_BTN_ICON.QR,
         });
       }
       btnRow.push({
         text: `Đã xong #${idx + 1}`,
         callback_data: `debtok:${d.id}`,
         style: 'success',
-        icon_custom_emoji_id: TG_BTN_ICON.CONFIRM,
       });
       keyboard.push(btnRow);
     }
@@ -946,13 +826,13 @@ async function buildDebtsView(db: D1Database, workspaceId: string): Promise<TgVi
 
   lines.push('');
   lines.push(
-    `${TG_EMOJI.MONEY} Phải thu: <b>+${formatVndPlain(totalRec)}</b>  |  Phải trả: <b>-${formatVndPlain(totalPay)}</b>`
+    `Phải thu: <b>+${formatVndPlain(totalRec)}</b>  |  Phải trả: <b>-${formatVndPlain(totalPay)}</b>`
   );
   lines.push('<i>Thêm: <code>/no Tên 100k ghi chú</code> hoặc <code>/no -Tên 100k</code></i>');
 
   keyboard.push([
-    { text: 'Làm mới', callback_data: 'cmd:debts', icon_custom_emoji_id: TG_BTN_ICON.REFRESH },
-    { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+    { text: 'Làm mới', callback_data: 'cmd:debts' },
+    { text: 'Menu', callback_data: 'cmd:home' },
   ]);
 
   return {
@@ -1001,13 +881,13 @@ async function buildSystemView(
   const digestOn = (bot.daily_digest_enabled ?? 1) === 1;
 
   const lines = [
-    `${TG_EMOJI.SHIELD} <b>Trạng thái hệ thống Comey</b>`,
+    '<b>Trạng thái hệ thống Comey</b>',
     '',
-    `${TG_EMOJI.BANK} Tài khoản kết nối: <b>${Number(bankStats?.total ?? 0)}</b> (DKIM: ${Number(bankStats?.dkim_cnt ?? 0)})`,
-    `${TG_EMOJI.WARNING} Email cách ly: <b>${Number(quarantineCnt?.cnt ?? 0)}</b>`,
-    `${TG_EMOJI.SYNC} Webhook chờ xử lý: <b>${Number(failedDlvCnt?.cnt ?? 0)}</b>`,
-    `${TG_EMOJI.BOLT} Loa thu ngân: <b>${soundboxRow ? escHtml(soundboxRow.name) : 'Tắt'}</b>`,
-    `${notifyOn ? TG_EMOJI.BELL_ON : TG_EMOJI.BELL_OFF} Báo biến động: <b>${notifyOn ? 'Bật' : 'Tắt'}</b>  |  Tổng kết 22:00: <b>${digestOn ? 'Bật' : 'Tắt'}</b>`,
+    `Tài khoản kết nối: <b>${Number(bankStats?.total ?? 0)}</b> (DKIM: ${Number(bankStats?.dkim_cnt ?? 0)})`,
+    `Email cách ly: <b>${Number(quarantineCnt?.cnt ?? 0)}</b>`,
+    `Webhook chờ xử lý: <b>${Number(failedDlvCnt?.cnt ?? 0)}</b>`,
+    `Loa thu ngân: <b>${soundboxRow ? escHtml(soundboxRow.name) : 'Tắt'}</b>`,
+    `Báo biến động: <b>${notifyOn ? 'Bật' : 'Tắt'}</b>  |  Tổng kết 22:00: <b>${digestOn ? 'Bật' : 'Tắt'}</b>`,
   ];
 
   const keyboard: TgInlineButton[][] = [
@@ -1016,29 +896,20 @@ async function buildSystemView(
         text: `Báo tiền: ${notifyOn ? 'Bật' : 'Tắt'}`,
         callback_data: 'toggle_notify',
         style: notifyOn ? 'success' : 'danger',
-        icon_custom_emoji_id: notifyOn ? TG_BTN_ICON.BELL_ON : TG_BTN_ICON.BELL_OFF,
       },
       {
         text: `Tổng kết 22h: ${digestOn ? 'Bật' : 'Tắt'}`,
         callback_data: 'toggle_digest',
         ...(digestOn ? { style: 'primary' as const } : {}),
-        icon_custom_emoji_id: TG_BTN_ICON.CALENDAR,
       },
     ],
     [
-      { text: 'Tài khoản', callback_data: 'cmd:banks', icon_custom_emoji_id: TG_BTN_ICON.BANK },
+      { text: 'Tài khoản', callback_data: 'cmd:banks' },
       ...(baseUrl.startsWith('https://')
-        ? [
-            {
-              text: 'Mở Web',
-              url: baseUrl,
-              style: 'primary' as const,
-              icon_custom_emoji_id: TG_BTN_ICON.EXTERNAL,
-            },
-          ]
+        ? [{ text: 'Mở Web ↗', url: baseUrl, style: 'primary' as const }]
         : []),
     ],
-    [{ text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME }],
+    [{ text: 'Menu', callback_data: 'cmd:home' }],
   ];
 
   return {
@@ -1049,7 +920,7 @@ async function buildSystemView(
 
 function buildPersonalBankPickerView(): TgView {
   return {
-    text: `${TG_EMOJI.BANK} <b>QR cá nhân</b> — TRẦN MINH TÂN`,
+    text: '<b>QR cá nhân</b> — TRẦN MINH TÂN',
     reply_markup: {
       inline_keyboard: [
         [
@@ -1062,13 +933,8 @@ function buildPersonalBankPickerView(): TgView {
           { text: 'ZaloPay', callback_data: 'myqr:zalopay' },
         ],
         [
-          {
-            text: 'Tạo VietQR số tiền',
-            callback_data: 'cmd:qrpad',
-            style: 'primary',
-            icon_custom_emoji_id: TG_BTN_ICON.QR,
-          },
-          { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+          { text: 'Tạo VietQR số tiền', callback_data: 'cmd:qrpad', style: 'primary' },
+          { text: 'Menu', callback_data: 'cmd:home' },
         ],
       ],
     },
@@ -1079,19 +945,17 @@ function buildPersonalQrCaptionAndMarkup(item: PersonalBankQrEntry): {
   caption: string;
   reply_markup: TgReplyMarkup;
 } {
-  const captionLines = [`${TG_EMOJI.BANK} <b>${escHtml(item.fullTitle)}</b> — ${escHtml(item.holderName)}`];
+  const captionLines = [`<b>${escHtml(item.fullTitle)}</b> — ${escHtml(item.holderName)}`];
   if (item.accountInfo) {
-    captionLines.push(`${TG_EMOJI.ID_BADGE} ${item.accountInfo}`);
+    captionLines.push(item.accountInfo);
   }
 
   const mkBtn = (entry: PersonalBankQrEntry): TgInlineButton => {
     const active = entry.key === item.key;
     return {
-      text: entry.label,
+      text: `${active ? '✓ ' : ''}${entry.label}`,
       callback_data: `myqr:${entry.key}`,
-      ...(active
-        ? { style: 'success' as const, icon_custom_emoji_id: TG_BTN_ICON.CONFIRM }
-        : {}),
+      ...(active ? { style: 'success' as const } : {}),
     };
   };
 
@@ -1101,14 +965,7 @@ function buildPersonalQrCaptionAndMarkup(item: PersonalBankQrEntry): {
       inline_keyboard: [
         [mkBtn(PERSONAL_BANK_QRS[0]!), mkBtn(PERSONAL_BANK_QRS[1]!)],
         [mkBtn(PERSONAL_BANK_QRS[2]!), mkBtn(PERSONAL_BANK_QRS[3]!), mkBtn(PERSONAL_BANK_QRS[4]!)],
-        [
-          {
-            text: 'Đóng QR',
-            callback_data: 'delqr',
-            style: 'danger',
-            icon_custom_emoji_id: TG_BTN_ICON.TRASH,
-          },
-        ],
+        [{ text: 'Đóng QR', callback_data: 'delqr', style: 'danger' }],
       ],
     },
   };
@@ -1117,7 +974,7 @@ function buildPersonalQrCaptionAndMarkup(item: PersonalBankQrEntry): {
 function buildQrPadView(): TgView {
   return {
     text: [
-      `${TG_EMOJI.QR} <b>Tạo VietQR</b>`,
+      '<b>Tạo VietQR</b>',
       'Chọn mức tiền hoặc gõ <code>/qr 50k NỘI_DUNG</code>',
     ].join('\n'),
     reply_markup: {
@@ -1133,13 +990,8 @@ function buildQrPadView(): TgView {
           { text: '1.000.000 đ', callback_data: 'qramt:1000000' },
         ],
         [
-          { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
-          {
-            text: 'Đóng',
-            callback_data: 'delmsg',
-            style: 'danger',
-            icon_custom_emoji_id: TG_BTN_ICON.CLOSE,
-          },
+          { text: 'Menu', callback_data: 'cmd:home' },
+          { text: 'Đóng', callback_data: 'delmsg', style: 'danger' },
         ],
       ],
     },
@@ -1220,14 +1072,14 @@ async function buildStatsView(
   const totalPendingQr = Number(pendingSess?.cnt ?? 0) + Number(pendingQr?.cnt ?? 0);
 
   const lines = [
-    `${TG_EMOJI.STATS} <b>Thống kê hôm nay</b>`,
-    `${TG_EMOJI.INFLOW} Thu: <b>+${formatVndPlain(tIn)}</b> (${tInCnt} GD)`,
-    `${TG_EMOJI.OUTFLOW} Chi: <b>-${formatVndPlain(tOut)}</b> (${tOutCnt} GD)`,
-    `${TG_EMOJI.MONEY} Ròng: <b>${formatSignedVnd(net)}</b>`,
+    '<b>Thống kê hôm nay</b>',
+    `Thu: <b>+${formatVndPlain(tIn)}</b> (${tInCnt} GD)`,
+    `Chi: <b>-${formatVndPlain(tOut)}</b> (${tOutCnt} GD)`,
+    `Ròng: <b>${formatSignedVnd(net)}</b>`,
     '',
-    `${TG_EMOJI.CALENDAR} <b>7 ngày qua</b>`,
-    `${TG_EMOJI.INFLOW} Thu: <b>+${formatVndPlain(wIn)}</b>   Chi: <b>-${formatVndPlain(wOut)}</b>`,
-    `${TG_EMOJI.TIMER} QR đang chờ: <b>${totalPendingQr}</b>`,
+    '<b>7 ngày qua</b>',
+    `Thu: <b>+${formatVndPlain(wIn)}</b>   Chi: <b>-${formatVndPlain(wOut)}</b>`,
+    `QR đang chờ: <b>${totalPendingQr}</b>`,
   ];
 
   return {
@@ -1235,24 +1087,14 @@ async function buildStatsView(
     reply_markup: {
       inline_keyboard: [
         [
-          {
-            text: 'Hôm nay',
-            callback_data: 'cmd:stats',
-            style: 'primary',
-            icon_custom_emoji_id: TG_BTN_ICON.CONFIRM,
-          },
+          { text: '✓ Hôm nay', callback_data: 'cmd:stats', style: 'primary' },
           { text: 'Tháng này', callback_data: 'cmd:stats:month' },
           { text: 'Đối tác', callback_data: 'cmd:stats:top' },
         ],
         [
-          { text: 'Làm mới', callback_data: 'cmd:stats', icon_custom_emoji_id: TG_BTN_ICON.REFRESH },
-          {
-            text: 'Tạo VietQR',
-            callback_data: 'cmd:qrpad',
-            style: 'success',
-            icon_custom_emoji_id: TG_BTN_ICON.QR,
-          },
-          { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+          { text: 'Làm mới', callback_data: 'cmd:stats' },
+          { text: 'Tạo VietQR', callback_data: 'cmd:qrpad', style: 'success' },
+          { text: 'Menu', callback_data: 'cmd:home' },
         ],
       ],
     },
@@ -1280,31 +1122,25 @@ async function buildRecentView(
     inline_keyboard: [
       [
         {
-          text: 'Tất cả',
+          text: `${filter === 'all' ? '✓ ' : ''}Tất cả`,
           callback_data: 'cmd:recent',
-          ...(filter === 'all'
-            ? { style: 'primary' as const, icon_custom_emoji_id: TG_BTN_ICON.CONFIRM }
-            : {}),
+          ...(filter === 'all' ? { style: 'primary' as const } : {}),
         },
         {
-          text: 'Tiền vào',
+          text: `${filter === 'in' ? '✓ ' : ''}Tiền vào`,
           callback_data: 'cmd:recent:in',
-          ...(filter === 'in'
-            ? { style: 'success' as const, icon_custom_emoji_id: TG_BTN_ICON.CONFIRM }
-            : {}),
+          ...(filter === 'in' ? { style: 'success' as const } : {}),
         },
         {
-          text: 'Tiền ra',
+          text: `${filter === 'out' ? '✓ ' : ''}Tiền ra`,
           callback_data: 'cmd:recent:out',
-          ...(filter === 'out'
-            ? { style: 'danger' as const, icon_custom_emoji_id: TG_BTN_ICON.CONFIRM }
-            : {}),
+          ...(filter === 'out' ? { style: 'danger' as const } : {}),
         },
       ],
       [
-        { text: 'Thống kê', callback_data: 'cmd:stats', icon_custom_emoji_id: TG_BTN_ICON.STATS },
-        { text: 'Sao kê CSV', callback_data: 'cmd:export', icon_custom_emoji_id: TG_BTN_ICON.DOWNLOAD },
-        { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+        { text: 'Thống kê', callback_data: 'cmd:stats' },
+        { text: 'Sao kê CSV', callback_data: 'cmd:export' },
+        { text: 'Menu', callback_data: 'cmd:home' },
       ],
     ],
   };
@@ -1317,28 +1153,27 @@ async function buildRecentView(
           ? 'Chưa có biến động tiền ra.'
           : 'Chưa có biến động nào.';
     return {
-      text: `${TG_EMOJI.BOLT} ${emptyLabel}`,
+      text: emptyLabel,
       reply_markup,
     };
   }
 
   const heading =
     filter === 'in'
-      ? `${TG_EMOJI.INFLOW} <b>Tiền vào gần nhất</b>`
+      ? '<b>Tiền vào gần nhất</b>'
       : filter === 'out'
-        ? `${TG_EMOJI.OUTFLOW} <b>Tiền ra gần nhất</b>`
-        : `${TG_EMOJI.BOLT} <b>Biến động gần nhất</b>`;
+        ? '<b>Tiền ra gần nhất</b>'
+        : '<b>Biến động gần nhất</b>';
 
   const entries: string[] = [];
   for (const tx of txRows.results) {
     const isOut = tx.direction === 'out';
-    const leadIcon = isOut ? TG_EMOJI.OUTFLOW : TG_EMOJI.INFLOW;
     const sign = isOut ? '-' : '+';
     const tag = tx.is_test === 1 ? ' <code>[TEST]</code>' : '';
     const memo = extractCleanTransferMemo(tx.content).slice(0, 64);
     const timeStr = formatVnTime(tx.occurred_at || tx.created_at);
     const entryLines = [
-      `${leadIcon} <b>${sign}${formatVndPlain(tx.amount)}</b>  |  ${escHtml(tx.bank_code)}${tag}  <i>${timeStr}</i>`,
+      `<b>${sign}${formatVndPlain(tx.amount)}</b>  |  ${escHtml(tx.bank_code)}${tag}  <i>${timeStr}</i>`,
     ];
     if (memo) {
       entryLines.push(`<code>${escHtml(memo)}</code>`);
@@ -1387,42 +1222,36 @@ async function buildCheckView(
   const reply_markup: TgReplyMarkup = {
     inline_keyboard: [
       [
-        {
-          text: 'Tra lại',
-          callback_data: `chk:${safeCbCode}`,
-          style: 'primary',
-          icon_custom_emoji_id: TG_BTN_ICON.REFRESH,
-        },
-        { text: 'Biến động', callback_data: 'cmd:recent', icon_custom_emoji_id: TG_BTN_ICON.BOLT },
-        { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+        { text: 'Tra lại', callback_data: `chk:${safeCbCode}`, style: 'primary' },
+        { text: 'Biến động', callback_data: 'cmd:recent' },
+        { text: 'Menu', callback_data: 'cmd:home' },
       ],
     ],
   };
 
   if (!sessionRow && txRows.results.length === 0) {
     return {
-      text: `${TG_EMOJI.SEARCH} Không tìm thấy <code>${escHtml(keyword)}</code>.`,
+      text: `Không tìm thấy <code>${escHtml(keyword)}</code>.`,
       reply_markup,
     };
   }
 
   const blocks: string[] = [];
-  const headerLines = [`${TG_EMOJI.SEARCH} <b>Tra cứu:</b> <code>${escHtml(keyword)}</code>`];
+  const headerLines = [`<b>Tra cứu:</b> <code>${escHtml(keyword)}</code>`];
   if (sessionRow) {
     headerLines.push(
-      `${TG_EMOJI.QR} QR <code>${escHtml(sessionRow.order_code)}</code>: <b>${escHtml(sessionRow.status.toUpperCase())}</b> (${formatVndPlain(sessionRow.received_amount)} / ${formatVndPlain(sessionRow.expected_amount)})`
+      `QR <code>${escHtml(sessionRow.order_code)}</code>: <b>${escHtml(sessionRow.status.toUpperCase())}</b> (${formatVndPlain(sessionRow.received_amount)} / ${formatVndPlain(sessionRow.expected_amount)})`
     );
   }
   blocks.push(headerLines.join('\n'));
 
   for (const tx of txRows.results) {
     const isOut = tx.direction === 'out';
-    const leadIcon = isOut ? TG_EMOJI.OUTFLOW : TG_EMOJI.INFLOW;
     const sign = isOut ? '-' : '+';
     const tag = tx.is_test === 1 ? ' <code>[TEST]</code>' : '';
     const memo = extractCleanTransferMemo(tx.content).slice(0, 56);
     const txLines = [
-      `${leadIcon} <b>${sign}${formatVndPlain(tx.amount)}</b>  |  ${escHtml(tx.bank_code)}${tag}  <i>${formatVnTime(tx.occurred_at || tx.created_at)}</i>`,
+      `<b>${sign}${formatVndPlain(tx.amount)}</b>  |  ${escHtml(tx.bank_code)}${tag}  <i>${formatVnTime(tx.occurred_at || tx.created_at)}</i>`,
     ];
     if (memo) {
       txLines.push(`<code>${escHtml(memo)}</code>`);
@@ -1479,10 +1308,9 @@ async function buildCheckQuickPadView(
     seen.add(code);
     rows.push([
       {
-        text: `${code} (${formatVndPlain(qr.expected_amount)})`,
+        text: `Đang chờ: ${code} (${formatVndPlain(qr.expected_amount)})`,
         callback_data: `chk:${code}`,
         style: 'primary',
-        icon_custom_emoji_id: TG_BTN_ICON.PENDING,
       },
     ]);
   }
@@ -1503,13 +1331,13 @@ async function buildCheckQuickPadView(
   }
 
   rows.push([
-    { text: 'Biến động', callback_data: 'cmd:recent', icon_custom_emoji_id: TG_BTN_ICON.BOLT },
-    { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+    { text: 'Biến động', callback_data: 'cmd:recent' },
+    { text: 'Menu', callback_data: 'cmd:home' },
   ]);
 
   return {
     text: [
-      `${TG_EMOJI.SEARCH} <b>Tra cứu giao dịch</b>`,
+      '<b>Tra cứu giao dịch</b>',
       'Chọn nhanh mục bên dưới hoặc gõ <code>/check MÃ_ĐƠN</code>',
     ].join('\n'),
     reply_markup: { inline_keyboard: rows },
@@ -1526,16 +1354,14 @@ async function buildBanksView(db: D1Database, bot: TelegramBotRow): Promise<TgVi
 
   if (bankRows.results.length === 0) {
     return {
-      text: `${TG_EMOJI.BANK} Chưa có tài khoản ngân hàng nào.`,
+      text: 'Chưa có tài khoản ngân hàng nào.',
       reply_markup: {
-        inline_keyboard: [
-          [{ text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME }],
-        ],
+        inline_keyboard: [[{ text: 'Menu', callback_data: 'cmd:home' }]],
       },
     };
   }
 
-  const lines = [`${TG_EMOJI.BANK} <b>Tài khoản (${bankRows.results.length})</b>`, ''];
+  const lines = [`<b>Tài khoản (${bankRows.results.length})</b>`, ''];
   const switchButtons: TgInlineButton[] = [];
 
   for (const acc of bankRows.results) {
@@ -1546,15 +1372,13 @@ async function buildBanksView(db: D1Database, bot: TelegramBotRow): Promise<TgVi
       (!bot.default_bank_account_id && bankRows.results[0]?.id === acc.id);
     const defaultLabel = isDefault ? ' (Mặc định)' : '';
     lines.push(
-      `${isDefault ? TG_EMOJI.CHECK : TG_EMOJI.ID_BADGE} <b>${escHtml(shortName)}</b> <code>${escHtml(acc.account_number)}</code> — ${escHtml(acc.account_name)}${defaultLabel}`
+      `<b>${escHtml(shortName)}</b> <code>${escHtml(acc.account_number)}</code> — ${escHtml(acc.account_name)}${defaultLabel}`
     );
     if (bankRows.results.length > 1) {
       switchButtons.push({
-        text: `${shortName} *${acc.account_number.slice(-4)}`,
+        text: `${isDefault ? '✓ ' : ''}${shortName} *${acc.account_number.slice(-4)}`,
         callback_data: `setbank:${acc.id}`,
-        ...(isDefault
-          ? { style: 'success' as const, icon_custom_emoji_id: TG_BTN_ICON.CONFIRM }
-          : {}),
+        ...(isDefault ? { style: 'success' as const } : {}),
       });
     }
   }
@@ -1564,13 +1388,8 @@ async function buildBanksView(db: D1Database, bot: TelegramBotRow): Promise<TgVi
     keyboard.push(switchButtons.slice(i, i + 2));
   }
   keyboard.push([
-    {
-      text: 'Tạo VietQR',
-      callback_data: 'cmd:qrpad',
-      style: 'primary',
-      icon_custom_emoji_id: TG_BTN_ICON.QR,
-    },
-    { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+    { text: 'Tạo VietQR', callback_data: 'cmd:qrpad', style: 'primary' },
+    { text: 'Menu', callback_data: 'cmd:home' },
   ]);
 
   return {
@@ -2197,25 +2016,15 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       const qrPngUrl = `${baseUrl}/qr?bank=${encodeURIComponent(bankAccount.bank_code)}&acc=${encodeURIComponent(bankAccount.account_number)}&amount=${amount}&des=${encodeURIComponent(cleanNote)}&format=png`;
 
       const caption = [
-        `${TG_EMOJI.MONEY} <b>${formatVndPlain(amount)}</b> — ${escHtml(bankLabel)} <code>${escHtml(bankAccount.account_number)}</code>`,
-        `${TG_EMOJI.NOTE} <code>${escHtml(cleanNote)}</code> — ${escHtml(bankAccount.account_name)}`,
+        `<b>${formatVndPlain(amount)}</b> — ${escHtml(bankLabel)} <code>${escHtml(bankAccount.account_number)}</code>`,
+        `<code>${escHtml(cleanNote)}</code> — ${escHtml(bankAccount.account_name)}`,
       ].join('\n');
 
       const qrMarkup: TgReplyMarkup = {
         inline_keyboard: [
           [
-            {
-              text: 'Kiểm tra',
-              callback_data: 'chkqr',
-              style: 'primary',
-              icon_custom_emoji_id: TG_BTN_ICON.REFRESH,
-            },
-            {
-              text: 'Xóa QR',
-              callback_data: 'delqr',
-              style: 'danger',
-              icon_custom_emoji_id: TG_BTN_ICON.TRASH,
-            },
+            { text: 'Kiểm tra', callback_data: 'chkqr', style: 'primary' },
+            { text: 'Xóa QR', callback_data: 'delqr', style: 'danger' },
           ],
         ],
       };
@@ -2340,8 +2149,8 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
         .run();
 
       const lines = [
-        `${isOut ? TG_EMOJI.OUTFLOW : TG_EMOJI.INFLOW} <b>${isOut ? '-' : '+'}${formatVndPlain(amount)}</b>  |  TIỀN MẶT`,
-        `${TG_EMOJI.NOTE} <code>${escHtml(cleanMemo)}</code>`,
+        `<b>${isOut ? '-' : '+'}${formatVndPlain(amount)}</b>  |  TIỀN MẶT`,
+        `<code>${escHtml(cleanMemo)}</code>`,
       ];
 
       const budgetLimit = Number(bot.monthly_budget_vnd ?? 0);
@@ -2357,11 +2166,9 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
         const spent = Number(spentRow?.total ?? 0);
         const pct = Math.round((spent / budgetLimit) * 100);
         if (pct >= 100) {
-          lines.push(
-            `${TG_EMOJI.WARNING} <i>Vượt hạn mức tháng: ${pct}% (${formatVndPlain(spent)} / ${formatVndPlain(budgetLimit)})</i>`
-          );
+          lines.push(`<i>Vượt hạn mức tháng: ${pct}% (${formatVndPlain(spent)} / ${formatVndPlain(budgetLimit)})</i>`);
         } else if (pct >= 80) {
-          lines.push(`${TG_EMOJI.WARNING} <i>Đã dùng ${pct}% hạn mức chi tháng</i>`);
+          lines.push(`<i>Đã dùng ${pct}% hạn mức chi tháng</i>`);
         }
       }
 
@@ -2372,17 +2179,8 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
         reply_markup: {
           inline_keyboard: [
             [
-              {
-                text: 'Hoàn tác',
-                callback_data: `undo_tx:${txRecordId}`,
-                style: 'danger',
-                icon_custom_emoji_id: TG_BTN_ICON.REFRESH,
-              },
-              {
-                text: 'Thống kê',
-                callback_data: 'cmd:stats',
-                icon_custom_emoji_id: TG_BTN_ICON.STATS,
-              },
+              { text: 'Hoàn tác', callback_data: `undo_tx:${txRecordId}`, style: 'danger' },
+              { text: 'Thống kê', callback_data: 'cmd:stats' },
             ],
           ],
         },
@@ -2413,29 +2211,20 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       const bankLabel = bankMeta?.shortName ?? bankAccount.bank_code;
       const qrPngUrl = `${baseUrl}/qr?bank=${encodeURIComponent(bankAccount.bank_code)}&acc=${encodeURIComponent(bankAccount.account_number)}&amount=${perPerson}&des=${encodeURIComponent(cleanNote)}&format=png`;
       const caption = [
-        `${TG_EMOJI.USERS} <b>Chia hóa đơn: ${formatVndPlain(perPerson)} / người</b>`,
-        `${TG_EMOJI.MONEY} Tổng ${formatVndPlain(totalAmount)} / ${safePeople} người — ${escHtml(bankLabel)} <code>${escHtml(bankAccount.account_number)}</code>`,
-        `${TG_EMOJI.NOTE} Nội dung: <code>${escHtml(cleanNote)}</code>`,
+        `<b>Chia hóa đơn: ${formatVndPlain(perPerson)} / người</b>`,
+        `Tổng ${formatVndPlain(totalAmount)} / ${safePeople} người — ${escHtml(bankLabel)} <code>${escHtml(bankAccount.account_number)}</code>`,
+        `Nội dung: <code>${escHtml(cleanNote)}</code>`,
       ].join('\n');
 
       const shortCbNote = cleanNote.replace(/[:\s]+/g, '_').slice(0, 14);
       const reply_markup: TgReplyMarkup = {
         inline_keyboard: [
           [2, 3, 4, 5].map((n) => ({
-            text: `${n} người`,
+            text: `${n === safePeople ? '✓ ' : ''}${n} người`,
             callback_data: `splitn:${totalAmount}:${n}:${shortCbNote}`,
-            ...(n === safePeople
-              ? { style: 'success' as const, icon_custom_emoji_id: TG_BTN_ICON.CONFIRM }
-              : {}),
+            ...(n === safePeople ? { style: 'success' as const } : {}),
           })),
-          [
-            {
-              text: 'Xóa QR',
-              callback_data: 'delqr',
-              style: 'danger',
-              icon_custom_emoji_id: TG_BTN_ICON.TRASH,
-            },
-          ],
+          [{ text: 'Xóa QR', callback_data: 'delqr', style: 'danger' }],
         ],
       };
 
@@ -2538,40 +2327,21 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       const checkoutUrl = `${baseUrl}/p/${session.shortId}`;
       const keyboard: TgInlineButton[][] = [];
       if (checkoutUrl.startsWith('https://')) {
-        keyboard.push([
-          {
-            text: 'Trang thanh toán',
-            url: checkoutUrl,
-            style: 'primary',
-            icon_custom_emoji_id: TG_BTN_ICON.EXTERNAL,
-          },
-        ]);
+        keyboard.push([{ text: 'Trang thanh toán ↗', url: checkoutUrl, style: 'primary' }]);
       }
       keyboard.push([
-        {
-          text: 'Kiểm tra',
-          callback_data: `chksess:${session.id}`,
-          style: 'success',
-          icon_custom_emoji_id: TG_BTN_ICON.REFRESH,
-        },
-        {
-          text: 'Hủy link',
-          callback_data: `cancelsess:${session.id}`,
-          style: 'danger',
-          icon_custom_emoji_id: TG_BTN_ICON.TRASH,
-        },
+        { text: 'Kiểm tra', callback_data: `chksess:${session.id}`, style: 'success' },
+        { text: 'Hủy link', callback_data: `cancelsess:${session.id}`, style: 'danger' },
       ]);
-      keyboard.push([
-        { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
-      ]);
+      keyboard.push([{ text: 'Menu', callback_data: 'cmd:home' }]);
 
       await callTelegramApi(fetchFn, botToken, 'sendMessage', {
         chat_id: targetChatId,
         parse_mode: 'HTML',
         text: [
-          `${TG_EMOJI.LINK} <b>Link thu tiền: ${formatVndPlain(amount)}</b>`,
-          `${TG_EMOJI.ID_BADGE} Mã đơn: <code>${escHtml(session.orderCode)}</code>  |  Hiệu lực: 60 phút`,
-          `${TG_EMOJI.GLOBE} Liên kết: <a href="${escHtml(checkoutUrl)}">${escHtml(checkoutUrl)}</a>`,
+          `<b>Link thu tiền: ${formatVndPlain(amount)}</b>`,
+          `Mã đơn: <code>${escHtml(session.orderCode)}</code>  |  Hiệu lực: 60 phút`,
+          `Liên kết: <a href="${escHtml(checkoutUrl)}">${escHtml(checkoutUrl)}</a>`,
         ].join('\n'),
         reply_markup: { inline_keyboard: keyboard },
       });
@@ -2624,8 +2394,8 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
         content: csv,
         mimeType: 'text/csv;charset=utf-8',
         caption: [
-          `${TG_EMOJI.DOWNLOAD} <b>Sao kê ${rangeLabel}</b> (${rows.results.length} GD)`,
-          `${TG_EMOJI.MONEY} Thu: +${formatVndPlain(inSum)}  |  Chi: -${formatVndPlain(outSum)}`,
+          `<b>Sao kê ${rangeLabel}</b> (${rows.results.length} GD)`,
+          `Thu: +${formatVndPlain(inSum)}  |  Chi: -${formatVndPlain(outSum)}`,
         ].join('\n'),
       });
     };
@@ -3335,31 +3105,21 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
 
       const btnRow: TgInlineButton[] = [];
       if (!isPayable) {
-        btnRow.push({
-          text: 'Tạo QR thu',
-          callback_data: `debtqr:${debtId}`,
-          style: 'primary',
-          icon_custom_emoji_id: TG_BTN_ICON.QR,
-        });
+        btnRow.push({ text: 'Tạo QR thu', callback_data: `debtqr:${debtId}`, style: 'primary' });
       }
-      btnRow.push({
-        text: 'Đã xong',
-        callback_data: `debtok:${debtId}`,
-        style: 'success',
-        icon_custom_emoji_id: TG_BTN_ICON.CONFIRM,
-      });
+      btnRow.push({ text: 'Đã xong', callback_data: `debtok:${debtId}`, style: 'success' });
 
       await replyText(
         [
-          `${isPayable ? TG_EMOJI.OUTFLOW : TG_EMOJI.INFLOW} <b>${isPayable ? 'Phải trả' : 'Phải thu'}</b>  |  ${escHtml(personName)}: <b>${formatVndPlain(amount)}</b>`,
-          ...(note ? [`${TG_EMOJI.NOTE} <code>${escHtml(note)}</code>`] : []),
+          `<b>${isPayable ? 'Phải trả' : 'Phải thu'}</b>  |  ${escHtml(personName)}: <b>${formatVndPlain(amount)}</b>`,
+          ...(note ? [`<code>${escHtml(note)}</code>`] : []),
         ].join('\n'),
         {
           inline_keyboard: [
             btnRow,
             [
-              { text: 'Sổ nợ', callback_data: 'cmd:debts', icon_custom_emoji_id: TG_BTN_ICON.BOOK },
-              { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
+              { text: 'Sổ nợ', callback_data: 'cmd:debts' },
+              { text: 'Menu', callback_data: 'cmd:home' },
             ],
           ],
         }
@@ -3419,25 +3179,13 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       const kb: TgInlineButton[][] = [];
       if (absVal >= 1_000 && absVal <= MAX_QR_AMOUNT_VND) {
         kb.push([
-          {
-            text: `Tạo QR ${formatVndPlain(absVal)}`,
-            callback_data: `qramt:${absVal}`,
-            style: 'success',
-            icon_custom_emoji_id: TG_BTN_ICON.QR,
-          },
-          {
-            text: 'Ghi chi',
-            callback_data: `quickchi:${absVal}`,
-            style: 'danger',
-            icon_custom_emoji_id: TG_BTN_ICON.OUTFLOW,
-          },
+          { text: `Tạo QR ${formatVndPlain(absVal)}`, callback_data: `qramt:${absVal}`, style: 'success' },
+          { text: 'Ghi chi', callback_data: `quickchi:${absVal}`, style: 'danger' },
         ]);
       }
-      kb.push([
-        { text: 'Menu', callback_data: 'cmd:home', icon_custom_emoji_id: TG_BTN_ICON.HOME },
-      ]);
+      kb.push([{ text: 'Menu', callback_data: 'cmd:home' }]);
       await replyText(
-        `${TG_EMOJI.CALC} <code>${escHtml(argsText)}</code>\n${TG_EMOJI.MONEY} = <b>${formatVndPlain(res)}</b>`,
+        `<code>${escHtml(argsText)}</code>\n= <b>${formatVndPlain(res)}</b>`,
         { inline_keyboard: kb }
       );
       return c.json({ ok: true });

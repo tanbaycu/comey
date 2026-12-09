@@ -2,118 +2,8 @@ import {
   extractCleanTransferMemo,
   extractCounterpartyFromContent,
   formatVnDateTimeString,
-  stripTelegramCustomEmojis,
 } from '@comey/core';
 import type { TransactionRow } from '../db/types.js';
-
-export function tgEmoji(id: string, fallback: string): string {
-  return `<tg-emoji emoji-id="${id}">${fallback}</tg-emoji>`;
-}
-
-/** Verified in-text Telegram Custom Emojis (`RestrictedEmoji` & `NewsEmoji`). */
-export const TG_EMOJI = {
-  BRAND: tgEmoji('5471952986970267163', '💎'),
-  INFLOW: tgEmoji('5397916757333654639', '➕'),
-  OUTFLOW: tgEmoji('5229113891081956317', '➖'),
-  MONEY: tgEmoji('5375296873982604963', '💰'),
-  CASH: tgEmoji('5409048419211682843', '💵'),
-  BANK: tgEmoji('5264895611517300926', '🏦'),
-  QR: tgEmoji('5406809207947142040', '📲'),
-  STATS: tgEmoji('5431577498364158238', '📊'),
-  CHART_UP: tgEmoji('5373001317042101552', '📈'),
-  CHART_DOWN: tgEmoji('5361748661640372834', '📉'),
-  BOLT: tgEmoji('5431449001532594346', '⚡️'),
-  LINK: tgEmoji('5375129357373165375', '🔗'),
-  GLOBE: tgEmoji('5447410659077661506', '🌐'),
-  NOTE: tgEmoji('5334882760735598374', '📝'),
-  TARGET: tgEmoji('5350460637182993292', '🎯'),
-  DOWNLOAD: tgEmoji('5433811242135331842', '📥'),
-  SEARCH: tgEmoji('5188217332748527444', '🔍'),
-  CALC: tgEmoji('5472404950673791399', '🧮'),
-  SHIELD: tgEmoji('5251203410396458957', '🛡'),
-  CHECK: tgEmoji('5427009714745517609', '✅'),
-  WARNING: tgEmoji('5447644880824181073', '⚠️'),
-  TIMER: tgEmoji('5451732530048802485', '⏳'),
-  USER: tgEmoji('5373012449597335010', '👤'),
-  USERS: tgEmoji('5372926953978341366', '👥'),
-  ID_BADGE: tgEmoji('5422683699130933153', '🪪'),
-  CALENDAR: tgEmoji('5413879192267805083', '🗓'),
-  BELL_ON: tgEmoji('5242628160297641831', '🔔'),
-  BELL_OFF: tgEmoji('5244807637157029775', '🔕'),
-  SYNC: tgEmoji('5375338737028841420', '🔄'),
-} as const;
-
-/** Verified inline keyboard button custom emoji IDs (`TgAndroidIcons`, `tgmacicons`, `RestrictedEmoji`). */
-export const TG_BTN_ICON = {
-  CARD: '5967548335542767952',
-  QR: '5931250188239770853',
-  BOLT: '5843553939672274145',
-  STATS: '5877485980901971030',
-  LINK: '5877465816030515018',
-  USERS: '5915556996215476302',
-  BOOK: '5897850551156084824',
-  TARGET: '5350460637182993292',
-  DOWNLOAD: '5877307202888273539',
-  SHIELD: '5926783847453692661',
-  HOME: '5807868868886009920',
-  REFRESH: '5260687119092817530',
-  CONFIRM: '5920052658743283381',
-  TRASH: '5258130763148172425',
-  CLOSE: '5258226313285607065',
-  EXTERNAL: '5884343982816759327',
-  BELL_ON: '5909201569898827582',
-  BELL_OFF: '5909123362839335003',
-  CALENDAR: '5967412305338568701',
-  BANK: '5264895611517300926',
-  OUTFLOW: '5877540355187937244',
-  PENDING: '5258419835922030550',
-} as const;
-
-export function stripCustomEmojisFromPayload(
-  payload: Record<string, unknown>,
-  options?: { buttonsOnly?: boolean }
-): Record<string, unknown> {
-  const buttonsOnly = options?.buttonsOnly === true;
-  const next: Record<string, unknown> = { ...payload };
-
-  if (!buttonsOnly) {
-    if (typeof next.text === 'string') {
-      next.text = stripTelegramCustomEmojis(next.text);
-    }
-    if (typeof next.caption === 'string') {
-      next.caption = stripTelegramCustomEmojis(next.caption);
-    }
-    if (next.media && typeof next.media === 'object' && !Array.isArray(next.media)) {
-      const mediaObj = { ...(next.media as Record<string, unknown>) };
-      if (typeof mediaObj.caption === 'string') {
-        mediaObj.caption = stripTelegramCustomEmojis(mediaObj.caption);
-      }
-      next.media = mediaObj;
-    }
-  }
-
-  if (
-    next.reply_markup &&
-    typeof next.reply_markup === 'object' &&
-    !Array.isArray(next.reply_markup)
-  ) {
-    const markup = { ...(next.reply_markup as Record<string, unknown>) };
-    if (Array.isArray(markup.inline_keyboard)) {
-      markup.inline_keyboard = markup.inline_keyboard.map((row) =>
-        Array.isArray(row)
-          ? row.map((btn) => {
-              if (!btn || typeof btn !== 'object') return btn;
-              const { icon_custom_emoji_id: _omitted, ...rest } = btn as Record<string, unknown>;
-              return rest;
-            })
-          : row
-      );
-    }
-    next.reply_markup = markup;
-  }
-
-  return next;
-}
 
 const VN_OFFSET_MS = 7 * 3600 * 1000;
 const MAX_CALC_RESULT = 1_000_000_000_000;
@@ -398,15 +288,15 @@ export async function sendTelegramDocument(
     replyMarkup?: Record<string, unknown>;
   }
 ): Promise<{ ok: boolean; status: number; description?: string }> {
-  const postOnce = async (caption?: string, replyMarkup?: Record<string, unknown>) => {
+  try {
     const form = new FormData();
     form.append('chat_id', params.chatId);
-    if (caption) {
-      form.append('caption', caption);
+    if (params.caption) {
+      form.append('caption', params.caption);
       form.append('parse_mode', 'HTML');
     }
-    if (replyMarkup) {
-      form.append('reply_markup', JSON.stringify(replyMarkup));
+    if (params.replyMarkup) {
+      form.append('reply_markup', JSON.stringify(params.replyMarkup));
     }
     const blob = new Blob([params.content], { type: params.mimeType });
     form.append('document', blob, params.filename);
@@ -427,19 +317,6 @@ export async function sendTelegramDocument(
       status: resp.status,
       description: data?.description,
     };
-  };
-
-  try {
-    const first = await postOnce(params.caption, params.replyMarkup);
-    if (!first.ok && first.status === 400 && params.caption?.includes('<tg-emoji')) {
-      const strippedMarkup = params.replyMarkup
-        ? (stripCustomEmojisFromPayload({ reply_markup: params.replyMarkup }).reply_markup as
-            | Record<string, unknown>
-            | undefined)
-        : undefined;
-      return await postOnce(stripTelegramCustomEmojis(params.caption), strippedMarkup);
-    }
-    return first;
   } catch (err) {
     return {
       ok: false,
