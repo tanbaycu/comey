@@ -166,13 +166,29 @@ export const FALLBACK_BANKS: BankCatalogItem[] = BANK_CODES_ALL.map((code) => {
   };
 });
 
+const BANK_ALIASES: Record<string, string> = {
+  VIETCOMBANK: 'VCB',
+  'VCB DIGIBANK': 'VCB',
+  MBBANK: 'MB',
+  'MB BANK': 'MB',
+  TCB: 'TECHCOMBANK',
+  STB: 'SACOMBANK',
+  TPB: 'TPBANK',
+  VPB: 'VPBANK',
+  CTG: 'VIETINBANK',
+  ICB: 'VIETINBANK',
+  'CAKE BY VPBANK': 'CAKE',
+  'TIMO BY BVBANK': 'TIMO',
+};
+
 export function getBankMeta(code: string): BankMeta {
-  const key = (code || '').toUpperCase();
+  const raw = (code || '').trim().toUpperCase();
+  const key = BANK_ALIASES[raw] ?? raw;
   return (
     BANK_META_MAP[key] ?? {
       code: key || 'BANK',
       short: (key || 'BK').slice(0, 4),
-      name: key || 'Ngân hàng',
+      name: code?.trim() || 'Ngân hàng',
       bin: '',
       logoPath: '',
       accent: '#09090B',

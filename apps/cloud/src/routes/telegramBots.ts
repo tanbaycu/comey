@@ -3,6 +3,7 @@ import {
   encryptSecret,
   extractCleanTransferMemo,
   getBankMetadata,
+  matchesOrderCode,
   randomBase64Url,
   randomHex,
   sanitizeTransferNote,
@@ -14,6 +15,7 @@ import type {
   BankAccountRow,
   PaymentSessionRow,
   TelegramBotRow,
+  TelegramQrMessageRow,
   TransactionRow,
 } from '../db/types.js';
 import type { AppContextEnv } from '../env.js';
@@ -215,16 +217,69 @@ async function callTelegramApi<T = unknown>(
   }
 }
 
-function buildCommandHelpHtml(chatId: string): string {
-  return [
-    `<b>Comey Bot</b> — ID <code>${escHtml(chatId)}</code>`,
-    '',
-    '<code>/qr 50k ND</code> — Tạo VietQR (tự xóa khi tiền về)',
-    '<code>/stats</code> — Thu / Chi hôm nay &amp; 7 ngày',
-    '<code>/recent</code> — 6 biến động gần nhất',
-    '<code>/check MÃ</code> — Tra cứu giao dịch',
-    '<code>/banks</code> — Tài khoản kết nối',
-  ].join('\n');
+interface TgInlineButton {
+  text: string;
+  callback_data: string;
+  style?: 'primary' | 'success' | 'danger';
+}
+
+interface TgReplyMarkup {
+  inline_keyboard: TgInlineButton[][];
+}
+
+interface TgView {
+  text: string;
+  reply_markup: TgReplyMarkup;
+}
+
+function buildCommandHelpView(chatId: string): TgView {
+  return {
+    text: [
+      `<b>Comey Bot</b> — ID <code>${escHtml(chatId)}</code>`,
+      '',
+      '<code>/qr 50k ND</code> — Tạo VietQR (tự xóa khi tiền về)',
+      '<code>/stats</code> — Thu / Chi hôm nay &amp; 7 ngày',
+      '<code>/recent</code> — 6 biến động gần nhất',
+      '<code>/check MÃ</code> — Tra cứu giao dịch',
+      '<code>/banks</code> — Tài khoản kết nối',
+    ].join('\n'),
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: '📊 Thống kê', callback_data: 'cmd:stats', style: 'primary' },
+          { text: '⚡ Gần đây', callback_data: 'cmd:recent', style: 'primary' },
+        ],
+        [
+          { text: '+ Tạo VietQR', callback_data: 'cmd:qrpad', style: 'success' },
+          { text: '🏦 Tài khoản', callback_data: 'cmd:banks' },
+        ],
+      ],
+    },
+  };
+}
+
+function buildQrPadView(): TgView {
+  return {
+    text: [
+      '<b>Tạo nhanh VietQR</b>',
+      'Chọn mức tiền 1 chạm bên dưới hoặc gõ <code>/qr 50k NỘI_DUNG</code>',
+    ].join('\n'),
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: '20.000 đ', callback_data: 'qramt:20000', style: 'success' },
+          { text: '50.000 đ', callback_data: 'qramt:50000', style: 'success' },
+          { text: '100.000 đ', callback_data: 'qramt:100000', style: 'success' },
+        ],
+        [
+          { text: '200.000 đ', callback_data: 'qramt:200000', style: 'primary' },
+          { text: '500.000 đ', callback_data: 'qramt:500000', style: 'primary' },
+          { text: '1.000.000 đ', callback_data: 'qramt:1000000', style: 'primary' },
+        ],
+        [{ text: '✕ Đóng', callback_data: 'delmsg', style: 'danger' }],
+      ],
+    },
+  };
 }
 
 function formatSignedVnd(amount: number): string {
@@ -236,7 +291,7 @@ async function buildStatsView(
   db: D1Database,
   workspaceId: string,
   nowMs: number
-): Promise<{ text: string; reply_markup: Record<string, unknown> }> {
+): Promise<TgView> {
   const todayIso = getVnDayStartUtcIso(nowMs);
   const weekIso = new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString();
   const nowIso = new Date(nowMs).toISOString();
@@ -315,9 +370,10 @@ async function buildStatsView(
     reply_markup: {
       inline_keyboard: [
         [
-          { text: '↻ Làm mới', callback_data: 'cmd:stats' },
-          { text: 'Gần đây', callback_data: 'cmd:recent' },
+          { text: '↻ Làm mới', callback_data: 'cmd:stats', style: 'primary' },
+          { text: '⚡ Biến động', callback_data: 'cmd:recent' },
         ],
+        [{ text: '+ Tạo VietQR nhanh', callback_data: 'cmd:qrpad', style: 'success' }],
       ],
     },
   };
@@ -325,35 +381,68 @@ async function buildStatsView(
 
 async function buildRecentView(
   db: D1Database,
-  workspaceId: string
-): Promise<{ text: string; reply_markup: Record<string, unknown> }> {
-  const txRows = await db
-    .prepare(
-      `SELECT * FROM transactions
-       WHERE workspace_id = ?
-       ORDER BY created_at DESC
-       LIMIT 6`
-    )
-    .bind(workspaceId)
-    .all<TransactionRow>();
+  workspaceId: string,
+  filter: 'all' | 'in' | 'out' = 'all'
+): Promise<TgView> {
+  const dirClause = filter === 'in' || filter === 'out' ? ` AND direction = ?` : '';
+  const stmt = db.prepare(
+    `SELECT * FROM transactions
+     WHERE workspace_id = ?${dirClause}
+     ORDER BY created_at DESC
+     LIMIT 6`
+  );
+  const txRows =
+    filter === 'in' || filter === 'out'
+      ? await stmt.bind(workspaceId, filter).all<TransactionRow>()
+      : await stmt.bind(workspaceId).all<TransactionRow>();
 
-  const reply_markup = {
+  const reply_markup: TgReplyMarkup = {
     inline_keyboard: [
       [
-        { text: '↻ Làm mới', callback_data: 'cmd:recent' },
-        { text: 'Thống kê', callback_data: 'cmd:stats' },
+        {
+          text: 'Tất cả',
+          callback_data: 'cmd:recent',
+          ...(filter === 'all' ? { style: 'primary' as const } : {}),
+        },
+        {
+          text: 'Tiền vào',
+          callback_data: 'cmd:recent:in',
+          ...(filter === 'in' ? { style: 'success' as const } : {}),
+        },
+        {
+          text: 'Tiền ra',
+          callback_data: 'cmd:recent:out',
+          ...(filter === 'out' ? { style: 'danger' as const } : {}),
+        },
+      ],
+      [
+        { text: '📊 Thống kê', callback_data: 'cmd:stats', style: 'primary' },
+        { text: '+ Tạo QR', callback_data: 'cmd:qrpad', style: 'success' },
       ],
     ],
   };
 
   if (txRows.results.length === 0) {
+    const emptyLabel =
+      filter === 'in'
+        ? 'Chưa có biến động tiền vào.'
+        : filter === 'out'
+          ? 'Chưa có biến động tiền ra.'
+          : 'Chưa có biến động nào.';
     return {
-      text: 'Chưa có biến động nào.',
+      text: emptyLabel,
       reply_markup,
     };
   }
 
-  const lines = ['<b>6 biến động gần nhất</b>', ''];
+  const heading =
+    filter === 'in'
+      ? '<b>6 giao dịch tiền vào gần nhất</b>'
+      : filter === 'out'
+        ? '<b>6 giao dịch tiền ra gần nhất</b>'
+        : '<b>6 biến động gần nhất</b>';
+
+  const lines = [heading, ''];
   for (const tx of txRows.results) {
     const isOut = tx.direction === 'out';
     const icon = isOut ? '🔴' : '🟢';
@@ -372,6 +461,217 @@ async function buildRecentView(
   return {
     text: lines.join('\n').trim(),
     reply_markup,
+  };
+}
+
+async function buildCheckView(
+  db: D1Database,
+  workspaceId: string,
+  rawKeyword: string
+): Promise<TgView> {
+  const keyword = rawKeyword.trim().slice(0, 64);
+  const upperKeyword = keyword.toUpperCase();
+  const likePattern = `%${escapeLike(upperKeyword)}%`;
+
+  const [sessionRow, txRows] = await Promise.all([
+    db
+      .prepare(
+        `SELECT * FROM payment_sessions
+         WHERE workspace_id = ? AND (UPPER(order_code) = ? OR short_id = ?)
+         ORDER BY created_at DESC
+         LIMIT 1`
+      )
+      .bind(workspaceId, upperKeyword, keyword)
+      .first<PaymentSessionRow>(),
+    db
+      .prepare(
+        `SELECT * FROM transactions
+         WHERE workspace_id = ?
+           AND (UPPER(matched_order_code) = ? OR bank_tx_id = ? OR UPPER(content) LIKE ? ESCAPE '\\')
+         ORDER BY created_at DESC
+         LIMIT 5`
+      )
+      .bind(workspaceId, upperKeyword, keyword, likePattern)
+      .all<TransactionRow>(),
+  ]);
+
+  const safeCbCode = keyword.slice(0, 48);
+  const reply_markup: TgReplyMarkup = {
+    inline_keyboard: [
+      [
+        { text: '↻ Tra lại', callback_data: `chk:${safeCbCode}`, style: 'primary' },
+        { text: '⚡ Gần đây', callback_data: 'cmd:recent' },
+      ],
+    ],
+  };
+
+  if (!sessionRow && txRows.results.length === 0) {
+    return {
+      text: `Không tìm thấy <code>${escHtml(keyword)}</code>.`,
+      reply_markup,
+    };
+  }
+
+  const lines = [`<b>Tra cứu:</b> <code>${escHtml(keyword)}</code>`];
+  if (sessionRow) {
+    lines.push(
+      `QR <code>${escHtml(sessionRow.order_code)}</code>: <b>${escHtml(sessionRow.status.toUpperCase())}</b> (${formatVndPlain(sessionRow.received_amount)} / ${formatVndPlain(sessionRow.expected_amount)})`
+    );
+  }
+  if (txRows.results.length > 0) {
+    lines.push('');
+    for (const tx of txRows.results) {
+      const isOut = tx.direction === 'out';
+      const icon = isOut ? '🔴' : '🟢';
+      const sign = isOut ? '-' : '+';
+      const tag = tx.is_test === 1 ? ' <code>[TEST]</code>' : '';
+      const memo = extractCleanTransferMemo(tx.content).slice(0, 56);
+      lines.push(
+        `${icon} <b>${sign}${formatVndPlain(tx.amount)}</b>  ${escHtml(tx.bank_code)}${tag} — ${formatVnTime(tx.occurred_at || tx.created_at)}`
+      );
+      if (memo) {
+        lines.push(`<code>${escHtml(memo)}</code>`);
+      }
+    }
+  }
+
+  return {
+    text: lines.join('\n').trim(),
+    reply_markup,
+  };
+}
+
+async function buildCheckQuickPadView(
+  db: D1Database,
+  workspaceId: string,
+  nowMs: number
+): Promise<TgView> {
+  const nowIso = new Date(nowMs).toISOString();
+  const [pendingQrs, recentTxs] = await Promise.all([
+    db
+      .prepare(
+        `SELECT transfer_note, expected_amount FROM telegram_qr_messages
+         WHERE workspace_id = ? AND status = 'pending' AND expires_at > ?
+         ORDER BY created_at DESC
+         LIMIT 2`
+      )
+      .bind(workspaceId, nowIso)
+      .all<{ transfer_note: string; expected_amount: number }>()
+      .catch(() => ({ results: [] as Array<{ transfer_note: string; expected_amount: number }> })),
+    db
+      .prepare(
+        `SELECT bank_tx_id, matched_order_code, content, amount, direction FROM transactions
+         WHERE workspace_id = ?
+         ORDER BY created_at DESC
+         LIMIT 3`
+      )
+      .bind(workspaceId)
+      .all<{
+        bank_tx_id: string;
+        matched_order_code: string | null;
+        content: string;
+        amount: number;
+        direction: 'in' | 'out';
+      }>(),
+  ]);
+
+  const rows: TgInlineButton[][] = [];
+  const seen = new Set<string>();
+
+  for (const qr of pendingQrs.results) {
+    const code = qr.transfer_note.slice(0, 32);
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    rows.push([
+      {
+        text: `⏳ ${code} (${formatVndPlain(qr.expected_amount)})`,
+        callback_data: `chk:${code}`,
+        style: 'primary',
+      },
+    ]);
+  }
+
+  for (const tx of recentTxs.results) {
+    const labelCode = tx.matched_order_code || extractCleanTransferMemo(tx.content).slice(0, 20) || tx.bank_tx_id;
+    const lookupKey = (tx.matched_order_code || tx.bank_tx_id).slice(0, 48);
+    if (!lookupKey || seen.has(lookupKey)) continue;
+    seen.add(lookupKey);
+    const sign = tx.direction === 'out' ? '-' : '+';
+    rows.push([
+      {
+        text: `${labelCode} (${sign}${formatVndPlain(tx.amount)})`,
+        callback_data: `chk:${lookupKey}`,
+        style: tx.direction === 'out' ? 'danger' : 'success',
+      },
+    ]);
+    if (rows.length >= 4) break;
+  }
+
+  rows.push([
+    { text: '⚡ Gần đây', callback_data: 'cmd:recent', style: 'primary' },
+    { text: '✕ Đóng', callback_data: 'delmsg', style: 'danger' },
+  ]);
+
+  return {
+    text: [
+      '<b>Tra cứu giao dịch</b>',
+      'Chọn nhanh mục bên dưới hoặc gõ <code>/check MÃ_ĐƠN</code>',
+    ].join('\n'),
+    reply_markup: { inline_keyboard: rows },
+  };
+}
+
+async function buildBanksView(db: D1Database, bot: TelegramBotRow): Promise<TgView> {
+  const bankRows = await db
+    .prepare(
+      `SELECT * FROM bank_accounts WHERE workspace_id = ? AND enabled = 1 ORDER BY created_at ASC`
+    )
+    .bind(bot.workspace_id)
+    .all<BankAccountRow>();
+
+  if (bankRows.results.length === 0) {
+    return {
+      text: 'Chưa có tài khoản ngân hàng nào.',
+      reply_markup: {
+        inline_keyboard: [[{ text: '📊 Thống kê', callback_data: 'cmd:stats', style: 'primary' }]],
+      },
+    };
+  }
+
+  const lines = [`<b>Tài khoản (${bankRows.results.length})</b>`, ''];
+  const switchButtons: TgInlineButton[] = [];
+
+  for (const acc of bankRows.results) {
+    const meta = getBankMetadata(acc.bank_code);
+    const shortName = meta?.shortName ?? acc.bank_code;
+    const isDefault =
+      bot.default_bank_account_id === acc.id ||
+      (!bot.default_bank_account_id && bankRows.results[0]?.id === acc.id);
+    const star = isDefault ? ' ★' : '';
+    lines.push(
+      `<b>${escHtml(shortName)}</b> <code>${escHtml(acc.account_number)}</code> — ${escHtml(acc.account_name)}${star}`
+    );
+    if (bankRows.results.length > 1) {
+      switchButtons.push({
+        text: `${isDefault ? '✓ ' : ''}${shortName} *${acc.account_number.slice(-4)}`,
+        callback_data: `setbank:${acc.id}`,
+        ...(isDefault ? { style: 'success' as const } : {}),
+      });
+    }
+  }
+
+  const keyboard: TgInlineButton[][] = [];
+  for (let i = 0; i < switchButtons.length; i += 2) {
+    keyboard.push(switchButtons.slice(i, i + 2));
+  }
+  keyboard.push([
+    { text: '+ Tạo VietQR', callback_data: 'cmd:qrpad', style: 'success' },
+    { text: '📊 Thống kê', callback_data: 'cmd:stats', style: 'primary' },
+  ]);
+
+  return {
+    text: lines.join('\n'),
+    reply_markup: { inline_keyboard: keyboard },
   };
 }
 
@@ -875,7 +1175,109 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       }
     }
 
-    // Handle inline button taps (✕ Xóa QR, ↻ Làm mới stats/recent)
+    const sendVietQrToChat = async (
+      targetChatId: string,
+      amount: number,
+      rawNote: string
+    ): Promise<boolean> => {
+      const cleanNote =
+        sanitizeTransferNote(rawNote, 48).toUpperCase() || `QR${nowMs.toString().slice(-5)}`;
+
+      let bankAccount: BankAccountRow | null = null;
+      if (bot.default_bank_account_id) {
+        bankAccount = await c.env.DB.prepare(
+          `SELECT * FROM bank_accounts WHERE id = ? AND workspace_id = ? AND enabled = 1`
+        )
+          .bind(bot.default_bank_account_id, bot.workspace_id)
+          .first<BankAccountRow>();
+      }
+      if (!bankAccount) {
+        bankAccount = await c.env.DB.prepare(
+          `SELECT * FROM bank_accounts WHERE workspace_id = ? AND enabled = 1 ORDER BY created_at ASC LIMIT 1`
+        )
+          .bind(bot.workspace_id)
+          .first<BankAccountRow>();
+      }
+
+      if (!bankAccount) {
+        await callTelegramApi(fetchFn, botToken, 'sendMessage', {
+          chat_id: targetChatId,
+          parse_mode: 'HTML',
+          text: 'Chưa có tài khoản ngân hàng nào. Thêm ở mục <b>Ngân hàng</b> trên Web Comey.',
+        });
+        return false;
+      }
+
+      const baseUrl = resolvePublicBaseUrl(c.env.PUBLIC_BASE_URL, c.req.url);
+      const bankMeta = getBankMetadata(bankAccount.bank_code);
+      const bankLabel = bankMeta?.shortName ?? bankAccount.bank_code;
+      const qrPngUrl = `${baseUrl}/qr?bank=${encodeURIComponent(bankAccount.bank_code)}&acc=${encodeURIComponent(bankAccount.account_number)}&amount=${amount}&des=${encodeURIComponent(cleanNote)}&format=png`;
+
+      const caption = [
+        `<b>${formatVndPlain(amount)}</b> — ${escHtml(bankLabel)} <code>${escHtml(bankAccount.account_number)}</code>`,
+        `<code>${escHtml(cleanNote)}</code> — ${escHtml(bankAccount.account_name)}`,
+      ].join('\n');
+
+      const qrMarkup: TgReplyMarkup = {
+        inline_keyboard: [
+          [
+            { text: '↻ Kiểm tra', callback_data: 'chkqr', style: 'primary' },
+            { text: '✕ Xóa QR', callback_data: 'delqr', style: 'danger' },
+          ],
+        ],
+      };
+
+      const photoRes = await callTelegramApi<{ message_id?: number }>(
+        fetchFn,
+        botToken,
+        'sendPhoto',
+        {
+          chat_id: targetChatId,
+          photo: qrPngUrl,
+          caption,
+          parse_mode: 'HTML',
+          reply_markup: qrMarkup,
+        }
+      );
+
+      if (photoRes.ok && typeof photoRes.result?.message_id === 'number') {
+        const qrId = `tgqr_${randomHex(10)}`;
+        const createdIso = new Date(nowMs).toISOString();
+        const expiresIso = new Date(nowMs + 24 * 3600 * 1000).toISOString();
+        await c.env.DB.prepare(
+          `INSERT INTO telegram_qr_messages (
+            id, workspace_id, bot_id, bank_account_id, chat_id, message_id,
+            expected_amount, transfer_note, status, expires_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+        )
+          .bind(
+            qrId,
+            bot.workspace_id,
+            bot.id,
+            bankAccount.id,
+            targetChatId,
+            photoRes.result.message_id,
+            amount,
+            cleanNote,
+            expiresIso,
+            createdIso
+          )
+          .run()
+          .catch(() => {});
+        return true;
+      }
+
+      if (!photoRes.ok) {
+        await callTelegramApi(fetchFn, botToken, 'sendMessage', {
+          chat_id: targetChatId,
+          parse_mode: 'HTML',
+          text: `${caption}\n${escHtml(qrPngUrl)}`,
+        });
+      }
+      return false;
+    };
+
+    // Handle inline button taps (colored buttons: delqr, chkqr, qramt, cmd:*, chk:*, setbank:*, delmsg)
     const cb = update?.callback_query;
     if (cb?.id) {
       const cbChatId = cb.message?.chat?.id !== undefined ? String(cb.message.chat.id) : null;
@@ -911,11 +1313,90 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
         return c.json({ ok: true });
       }
 
-      if ((cbData === 'cmd:stats' || cbData === 'cmd:recent') && typeof cbMessageId === 'number') {
-        const view =
-          cbData === 'cmd:stats'
-            ? await buildStatsView(c.env.DB, bot.workspace_id, nowMs)
-            : await buildRecentView(c.env.DB, bot.workspace_id);
+      if (cbData === 'delmsg' && typeof cbMessageId === 'number') {
+        await callTelegramApi(fetchFn, botToken, 'deleteMessage', {
+          chat_id: cbChatId,
+          message_id: cbMessageId,
+        });
+        await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+          callback_query_id: cb.id,
+        });
+        return c.json({ ok: true });
+      }
+
+      if (cbData === 'chkqr' && typeof cbMessageId === 'number') {
+        const qrRow = await c.env.DB.prepare(
+          `SELECT * FROM telegram_qr_messages
+           WHERE bot_id = ? AND chat_id = ? AND message_id = ?
+           LIMIT 1`
+        )
+          .bind(bot.id, cbChatId, cbMessageId)
+          .first<TelegramQrMessageRow>()
+          .catch(() => null);
+
+        let isPaid = qrRow?.status === 'paid';
+        if (qrRow && !isPaid) {
+          const recentIn = await c.env.DB.prepare(
+            `SELECT id, amount, content FROM transactions
+             WHERE bank_account_id = ? AND direction = 'in' AND created_at >= ?
+             ORDER BY created_at DESC
+             LIMIT 20`
+          )
+            .bind(qrRow.bank_account_id, qrRow.created_at)
+            .all<{ id: string; amount: number; content: string }>();
+          const matched = recentIn.results.find(
+            (t) =>
+              t.amount >= qrRow.expected_amount && matchesOrderCode(t.content, qrRow.transfer_note)
+          );
+          if (matched) {
+            isPaid = true;
+            await c.env.DB.prepare(
+              `UPDATE telegram_qr_messages SET status = 'paid', matched_tx_id = ?, paid_at = ? WHERE id = ?`
+            )
+              .bind(matched.id, new Date(nowMs).toISOString(), qrRow.id)
+              .run()
+              .catch(() => {});
+          }
+        }
+
+        if (isPaid) {
+          await callTelegramApi(fetchFn, botToken, 'deleteMessage', {
+            chat_id: cbChatId,
+            message_id: cbMessageId,
+          });
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: '✓ Đã nhận đủ tiền, đã ẩn mã QR!',
+          });
+        } else {
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: 'Đang chờ tiền về...',
+          });
+        }
+        return c.json({ ok: true });
+      }
+
+      if (cbData.startsWith('qramt:')) {
+        const parsedAmt = parseTelegramAmountToken(cbData.slice(6));
+        if (parsedAmt) {
+          if (typeof cbMessageId === 'number') {
+            await callTelegramApi(fetchFn, botToken, 'deleteMessage', {
+              chat_id: cbChatId,
+              message_id: cbMessageId,
+            });
+          }
+          await sendVietQrToChat(cbChatId, parsedAmt, '');
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: `Đã tạo QR ${formatVndPlain(parsedAmt)}`,
+          });
+          return c.json({ ok: true });
+        }
+      }
+
+      if (cbData === 'cmd:qrpad' && typeof cbMessageId === 'number') {
+        const view = buildQrPadView();
         await callTelegramApi(fetchFn, botToken, 'editMessageText', {
           chat_id: cbChatId,
           message_id: cbMessageId,
@@ -925,9 +1406,90 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
         });
         await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
           callback_query_id: cb.id,
-          text: 'Đã làm mới',
         });
         return c.json({ ok: true });
+      }
+
+      if (
+        (cbData === 'cmd:stats' ||
+          cbData === 'cmd:recent' ||
+          cbData === 'cmd:recent:in' ||
+          cbData === 'cmd:recent:out' ||
+          cbData === 'cmd:banks') &&
+        typeof cbMessageId === 'number'
+      ) {
+        const view =
+          cbData === 'cmd:stats'
+            ? await buildStatsView(c.env.DB, bot.workspace_id, nowMs)
+            : cbData === 'cmd:banks'
+              ? await buildBanksView(c.env.DB, bot)
+              : await buildRecentView(
+                  c.env.DB,
+                  bot.workspace_id,
+                  cbData === 'cmd:recent:in' ? 'in' : cbData === 'cmd:recent:out' ? 'out' : 'all'
+                );
+        await callTelegramApi(fetchFn, botToken, 'editMessageText', {
+          chat_id: cbChatId,
+          message_id: cbMessageId,
+          parse_mode: 'HTML',
+          text: view.text,
+          reply_markup: view.reply_markup,
+        });
+        await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+          callback_query_id: cb.id,
+          text: 'Đã cập nhật',
+        });
+        return c.json({ ok: true });
+      }
+
+      if (cbData.startsWith('chk:') && typeof cbMessageId === 'number') {
+        const kw = cbData.slice(4).trim();
+        if (kw) {
+          const view = await buildCheckView(c.env.DB, bot.workspace_id, kw);
+          await callTelegramApi(fetchFn, botToken, 'editMessageText', {
+            chat_id: cbChatId,
+            message_id: cbMessageId,
+            parse_mode: 'HTML',
+            text: view.text,
+            reply_markup: view.reply_markup,
+          });
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: 'Đã tra cứu',
+          });
+          return c.json({ ok: true });
+        }
+      }
+
+      if (cbData.startsWith('setbank:') && typeof cbMessageId === 'number') {
+        const targetAccId = cbData.slice(8).trim();
+        const bankRow = await c.env.DB.prepare(
+          `SELECT id FROM bank_accounts WHERE id = ? AND workspace_id = ? AND enabled = 1`
+        )
+          .bind(targetAccId, bot.workspace_id)
+          .first<{ id: string }>();
+        if (bankRow) {
+          const nowIso = new Date(nowMs).toISOString();
+          await c.env.DB.prepare(
+            `UPDATE telegram_bots SET default_bank_account_id = ?, updated_at = ? WHERE id = ?`
+          )
+            .bind(bankRow.id, nowIso, bot.id)
+            .run();
+          const updatedBot: TelegramBotRow = { ...bot, default_bank_account_id: bankRow.id };
+          const view = await buildBanksView(c.env.DB, updatedBot);
+          await callTelegramApi(fetchFn, botToken, 'editMessageText', {
+            chat_id: cbChatId,
+            message_id: cbMessageId,
+            parse_mode: 'HTML',
+            text: view.text,
+            reply_markup: view.reply_markup,
+          });
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: 'Đã đổi tài khoản mặc định cho /qr',
+          });
+          return c.json({ ok: true });
+        }
       }
 
       await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
@@ -950,7 +1512,7 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
 
     const isWhitelisted = allowedIds.length > 0 && allowedIds.includes(chatId);
 
-    const replyText = async (html: string, replyMarkup?: Record<string, unknown>) => {
+    const replyText = async (html: string, replyMarkup?: TgReplyMarkup) => {
       await callTelegramApi(fetchFn, botToken, 'sendMessage', {
         chat_id: chatId,
         parse_mode: 'HTML',
@@ -977,7 +1539,8 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
     }
 
     if (cmd === 'start' || cmd === 'help' || cmd === 'id') {
-      await replyText(buildCommandHelpHtml(chatId));
+      const view = buildCommandHelpView(chatId);
+      await replyText(view.text, view.reply_markup);
       return c.json({ ok: true });
     }
 
@@ -988,70 +1551,20 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
     }
 
     if (cmd === 'recent') {
-      const view = await buildRecentView(c.env.DB, bot.workspace_id);
+      const view = await buildRecentView(c.env.DB, bot.workspace_id, 'all');
       await replyText(view.text, view.reply_markup);
       return c.json({ ok: true });
     }
 
     if (cmd === 'check') {
       if (!argsText) {
-        await replyText('Dùng: <code>/check MÃ_ĐƠN</code> (VD: <code>/check DON102</code>)');
+        const pad = await buildCheckQuickPadView(c.env.DB, bot.workspace_id, nowMs);
+        await replyText(pad.text, pad.reply_markup);
         return c.json({ ok: true });
       }
 
-      const keyword = argsText.slice(0, 64);
-      const upperKeyword = keyword.toUpperCase();
-      const likePattern = `%${escapeLike(upperKeyword)}%`;
-
-      const [sessionRow, txRows] = await Promise.all([
-        c.env.DB.prepare(
-          `SELECT * FROM payment_sessions
-           WHERE workspace_id = ? AND (UPPER(order_code) = ? OR short_id = ?)
-           ORDER BY created_at DESC
-           LIMIT 1`
-        )
-          .bind(bot.workspace_id, upperKeyword, keyword)
-          .first<PaymentSessionRow>(),
-        c.env.DB.prepare(
-          `SELECT * FROM transactions
-           WHERE workspace_id = ?
-             AND (UPPER(matched_order_code) = ? OR bank_tx_id = ? OR UPPER(content) LIKE ? ESCAPE '\\')
-           ORDER BY created_at DESC
-           LIMIT 5`
-        )
-          .bind(bot.workspace_id, upperKeyword, keyword, likePattern)
-          .all<TransactionRow>(),
-      ]);
-
-      if (!sessionRow && txRows.results.length === 0) {
-        await replyText(`Không tìm thấy <code>${escHtml(keyword)}</code>.`);
-        return c.json({ ok: true });
-      }
-
-      const lines = [`<b>Tra cứu:</b> <code>${escHtml(keyword)}</code>`];
-      if (sessionRow) {
-        lines.push(
-          `QR <code>${escHtml(sessionRow.order_code)}</code>: <b>${escHtml(sessionRow.status.toUpperCase())}</b> (${formatVndPlain(sessionRow.received_amount)} / ${formatVndPlain(sessionRow.expected_amount)})`
-        );
-      }
-      if (txRows.results.length > 0) {
-        lines.push('');
-        for (const tx of txRows.results) {
-          const isOut = tx.direction === 'out';
-          const icon = isOut ? '🔴' : '🟢';
-          const sign = isOut ? '-' : '+';
-          const tag = tx.is_test === 1 ? ' <code>[TEST]</code>' : '';
-          const memo = extractCleanTransferMemo(tx.content).slice(0, 56);
-          lines.push(
-            `${icon} <b>${sign}${formatVndPlain(tx.amount)}</b>  ${escHtml(tx.bank_code)}${tag} — ${formatVnTime(tx.occurred_at || tx.created_at)}`
-          );
-          if (memo) {
-            lines.push(`<code>${escHtml(memo)}</code>`);
-          }
-        }
-      }
-
-      await replyText(lines.join('\n').trim());
+      const view = await buildCheckView(c.env.DB, bot.workspace_id, argsText);
+      await replyText(view.text, view.reply_markup);
       return c.json({ ok: true });
     }
 
@@ -1059,117 +1572,23 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       const parts = argsText.split(/\s+/).filter(Boolean);
       const amount = parts[0] ? parseTelegramAmountToken(parts[0]) : null;
       if (!amount) {
-        await replyText(
-          'Dùng: <code>/qr SỐ_TIỀN [NỘI_DUNG]</code>\nVD: <code>/qr 50k CAFE</code> hoặc <code>/qr 150k</code>'
-        );
+        const pad = buildQrPadView();
+        await replyText(pad.text, pad.reply_markup);
         return c.json({ ok: true });
       }
 
-      const rawNote = parts.slice(1).join(' ');
-      const cleanNote =
-        sanitizeTransferNote(rawNote, 48).toUpperCase() || `QR${nowMs.toString().slice(-5)}`;
-
-      let bankAccount: BankAccountRow | null = null;
-      if (bot.default_bank_account_id) {
-        bankAccount = await c.env.DB.prepare(
-          `SELECT * FROM bank_accounts WHERE id = ? AND workspace_id = ? AND enabled = 1`
-        )
-          .bind(bot.default_bank_account_id, bot.workspace_id)
-          .first<BankAccountRow>();
-      }
-      if (!bankAccount) {
-        bankAccount = await c.env.DB.prepare(
-          `SELECT * FROM bank_accounts WHERE workspace_id = ? AND enabled = 1 ORDER BY created_at ASC LIMIT 1`
-        )
-          .bind(bot.workspace_id)
-          .first<BankAccountRow>();
-      }
-
-      if (!bankAccount) {
-        await replyText('Chưa có tài khoản ngân hàng nào. Thêm ở mục <b>Ngân hàng</b> trên Web Comey.');
-        return c.json({ ok: true });
-      }
-
-      const baseUrl = resolvePublicBaseUrl(c.env.PUBLIC_BASE_URL, c.req.url);
-      const bankMeta = getBankMetadata(bankAccount.bank_code);
-      const bankLabel = bankMeta?.shortName ?? bankAccount.bank_code;
-      const qrPngUrl = `${baseUrl}/qr?bank=${encodeURIComponent(bankAccount.bank_code)}&acc=${encodeURIComponent(bankAccount.account_number)}&amount=${amount}&des=${encodeURIComponent(cleanNote)}&format=png`;
-
-      const caption = [
-        `<b>${formatVndPlain(amount)}</b> — ${escHtml(bankLabel)} <code>${escHtml(bankAccount.account_number)}</code>`,
-        `<code>${escHtml(cleanNote)}</code> — ${escHtml(bankAccount.account_name)}`,
-      ].join('\n');
-
-      const photoRes = await callTelegramApi<{ message_id?: number }>(
-        fetchFn,
-        botToken,
-        'sendPhoto',
-        {
-          chat_id: chatId,
-          photo: qrPngUrl,
-          caption,
-          parse_mode: 'HTML',
-          reply_markup: {
-            inline_keyboard: [[{ text: '✕ Xóa QR', callback_data: 'delqr' }]],
-          },
-        }
-      );
-
-      if (photoRes.ok && typeof photoRes.result?.message_id === 'number') {
-        const qrId = `tgqr_${randomHex(10)}`;
-        const createdIso = new Date(nowMs).toISOString();
-        const expiresIso = new Date(nowMs + 24 * 3600 * 1000).toISOString();
-        await c.env.DB.prepare(
-          `INSERT INTO telegram_qr_messages (
-            id, workspace_id, bot_id, bank_account_id, chat_id, message_id,
-            expected_amount, transfer_note, status, expires_at, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
-        )
-          .bind(
-            qrId,
-            bot.workspace_id,
-            bot.id,
-            bankAccount.id,
-            chatId,
-            photoRes.result.message_id,
-            amount,
-            cleanNote,
-            expiresIso,
-            createdIso
-          )
-          .run()
-          .catch(() => {});
-      } else if (!photoRes.ok) {
-        await replyText(`${caption}\n${escHtml(qrPngUrl)}`);
-      }
+      await sendVietQrToChat(chatId, amount, parts.slice(1).join(' '));
       return c.json({ ok: true });
     }
 
     if (cmd === 'banks') {
-      const bankRows = await c.env.DB.prepare(
-        `SELECT * FROM bank_accounts WHERE workspace_id = ? AND enabled = 1 ORDER BY created_at ASC`
-      )
-        .bind(bot.workspace_id)
-        .all<BankAccountRow>();
-
-      if (bankRows.results.length === 0) {
-        await replyText('Chưa có tài khoản ngân hàng nào.');
-        return c.json({ ok: true });
-      }
-
-      const lines = [`<b>Tài khoản (${bankRows.results.length})</b>`, ''];
-      for (const acc of bankRows.results) {
-        const meta = getBankMetadata(acc.bank_code);
-        const star = bot.default_bank_account_id === acc.id ? ' ★' : '';
-        lines.push(
-          `<b>${escHtml(meta?.shortName ?? acc.bank_code)}</b> <code>${escHtml(acc.account_number)}</code> — ${escHtml(acc.account_name)}${star}`
-        );
-      }
-      await replyText(lines.join('\n'));
+      const view = await buildBanksView(c.env.DB, bot);
+      await replyText(view.text, view.reply_markup);
       return c.json({ ok: true });
     }
 
-    await replyText(`Không có lệnh <code>/${escHtml(cmd)}</code>.\n\n${buildCommandHelpHtml(chatId)}`);
+    const helpView = buildCommandHelpView(chatId);
+    await replyText(`Không có lệnh <code>/${escHtml(cmd)}</code>.\n\n${helpView.text}`, helpView.reply_markup);
     return c.json({ ok: true });
   });
 

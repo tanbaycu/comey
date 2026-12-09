@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractCleanTransferMemo,
+  extractCounterpartyFromContent,
   formatDiscordWebhookPayload,
   formatGoogleSheetsRowPayload,
   formatTelegramMessagePayload,
@@ -167,9 +168,11 @@ describe('Multi-Bank Email Parsers (MB, VCB, Techcombank, Timo, ACB)', () => {
         authenticationResults: 'mx.cloudflare.net; dkim=pass header.d=mbbank.com.vn',
         textBody: [
           'Tài khoản nguồn: 0909111222',
+          'Tài khoản nhận: 190388899900',
           'Số tiền: -50,000 VND',
           'Mã giao dịch: FT99999',
           'Tên người nhận: PHAM VAN B',
+          'Ngân hàng nhận: TECHCOMBANK',
           'Nội dung: An trua',
         ].join('\n'),
       },
@@ -180,6 +183,10 @@ describe('Multi-Bank Email Parsers (MB, VCB, Techcombank, Timo, ACB)', () => {
       expect(outgoingMb.transaction.direction).toBe('out');
       expect(outgoingMb.transaction.amount).toBe(50000);
       expect(outgoingMb.transaction.senderName).toBe('PHAM VAN B');
+      expect(outgoingMb.transaction.senderAccount).toBe('0909111222');
+      expect(outgoingMb.transaction.receiverAccount).toBe('190388899900');
+      expect(outgoingMb.transaction.receiverName).toBe('PHAM VAN B');
+      expect(outgoingMb.transaction.receiverBank).toBe('TECHCOMBANK');
     }
 
     const outgoingVcb = await processIncomingEmail(
@@ -204,13 +211,18 @@ describe('Multi-Bank Email Parsers (MB, VCB, Techcombank, Timo, ACB)', () => {
   });
 });
 
-describe('NAPAS / IBFT Transfer Memo Cleaner', () => {
-  it('strips noisy MBVCB interbank routing wrappers down to the human memo', () => {
-    expect(
-      extractCleanTransferMemo(
-        'MBVCB.17039842796.6343BFTVG2RMBM7E.TESTTHU.CT tu 1045864832 TRAN MINH TAN toi 0835117727 TRAN MINH TAN tai CAKE'
-      )
-    ).toBe('TESTTHU');
+describe('NAPAS / IBFT Transfer Memo Cleaner & Party Extractor', () => {
+  it('strips noisy MBVCB interbank routing wrappers down to the human memo and extracts sender/receiver STK', () => {
+    const raw =
+      'MBVCB.17039842796.6343BFTVG2RMBM7E.TESTTHU.CT tu 1045864832 TRAN MINH TAN toi 0835117727 TRAN MINH TAN tai CAKE';
+    expect(extractCleanTransferMemo(raw)).toBe('TESTTHU');
+    expect(extractCounterpartyFromContent(raw)).toEqual({
+      senderAccount: '1045864832',
+      senderName: 'TRAN MINH TAN',
+      receiverAccount: '0835117727',
+      receiverName: 'TRAN MINH TAN',
+      receiverBank: 'CAKE',
+    });
     expect(
       extractCleanTransferMemo('DH8899 <script>alert(1)</script>')
     ).toBe('DH8899 <script>alert(1)</script>');

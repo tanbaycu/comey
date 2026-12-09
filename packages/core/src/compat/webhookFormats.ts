@@ -388,9 +388,11 @@ export function formatTelegramMessagePayload(
   }
 
   const hhmm = formatVnDateTimeString(tx.occurredAt).slice(11, 16);
-  if (tx.senderName) {
-    const bankSuffix = tx.senderBank ? ` (${escapeTelegramHtml(tx.senderBank)})` : '';
-    lines.push(`${escapeTelegramHtml(tx.senderName)}${bankSuffix} — ${hhmm}`);
+  const counterpartyName = isOut ? (tx.receiverName ?? tx.senderName) : tx.senderName;
+  const counterpartyBank = isOut ? (tx.receiverBank ?? tx.senderBank) : tx.senderBank;
+  if (counterpartyName) {
+    const bankSuffix = counterpartyBank ? ` (${escapeTelegramHtml(counterpartyBank)})` : '';
+    lines.push(`${escapeTelegramHtml(counterpartyName)}${bankSuffix} — ${hhmm}`);
   } else {
     lines.push(`#${escapeTelegramHtml(tx.txId)} — ${hhmm}`);
   }
@@ -443,10 +445,12 @@ export function formatDiscordWebhookPayload(
     { name: 'Giờ VN', value: formatVnDateTimeString(tx.occurredAt), inline: true },
   ];
 
-  if (tx.senderName) {
+  const counterpartyName = isOut ? (tx.receiverName ?? tx.senderName) : tx.senderName;
+  const counterpartyBank = isOut ? (tx.receiverBank ?? tx.senderBank) : tx.senderBank;
+  if (counterpartyName) {
     fields.push({
       name: isOut ? 'Người nhận' : 'Người chuyển',
-      value: tx.senderBank ? `${tx.senderName} (${tx.senderBank})` : tx.senderName,
+      value: counterpartyBank ? `${counterpartyName} (${counterpartyBank})` : counterpartyName,
       inline: true,
     });
   }

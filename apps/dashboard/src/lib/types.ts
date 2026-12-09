@@ -81,8 +81,12 @@ export interface TransactionItem {
   currency: string;
   content: string;
   occurredAt: string;
+  senderAccount: string | null;
   senderName: string | null;
   senderBank: string | null;
+  receiverAccount: string | null;
+  receiverName: string | null;
+  receiverBank: string | null;
   source: string;
   authStatus: string;
   authDkimDomain: string | null;

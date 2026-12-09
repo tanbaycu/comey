@@ -763,6 +763,21 @@ export function OverviewPage({
               {transactions.slice(0, 5).map((tx) => {
                 const isOut = tx.direction === 'out';
                 const displayMemo = cleanTransferMemo(tx.content) || tx.bankTxId;
+                const fromParty = [
+                  tx.senderName || (isOut ? 'Tài khoản nguồn' : 'Chưa rõ người gửi'),
+                  tx.senderAccount ? `(${tx.senderBank ? `${tx.senderBank} ` : ''}${tx.senderAccount})` : tx.senderBank ? `(${tx.senderBank})` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                const toParty = [
+                  tx.receiverName || (isOut ? 'Chưa rõ người nhận' : 'Tài khoản nhận'),
+                  tx.receiverAccount || tx.accountNumber
+                    ? `(${tx.receiverBank || tx.bankCode} ${tx.receiverAccount || tx.accountNumber})`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+
                 return (
                   <button
                     key={tx.id}
@@ -781,7 +796,7 @@ export function OverviewPage({
                           {tx.isTest && <Badge tone="blue">Sandbox</Badge>}
                         </div>
                         <div className="text-[11.5px] text-[#71717A] mt-0.5 truncate font-mono-num">
-                          {tx.bankTxId}
+                          {fromParty} -&gt; {toParty}
                         </div>
                       </div>
                     </div>

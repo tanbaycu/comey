@@ -181,15 +181,30 @@ export async function ingestRawEmailForAccount(
   const storedSource =
     tx.isTest && options?.sandboxWebhooksOnly ? 'simulator_sandbox' : tx.source;
 
+  const isIncoming = tx.direction === 'in';
+  const dbSenderAccount = isIncoming ? (tx.senderAccount ?? null) : account.account_number;
+  const dbSenderName = isIncoming ? (tx.senderName ?? null) : account.account_name;
+  const dbSenderBank = isIncoming ? (tx.senderBank ?? null) : account.bank_code;
+  const dbReceiverAccount = isIncoming
+    ? (tx.receiverAccount ?? account.account_number)
+    : (tx.receiverAccount ?? null);
+  const dbReceiverName = isIncoming
+    ? account.account_name || tx.receiverName || null
+    : (tx.receiverName ?? tx.senderName ?? null);
+  const dbReceiverBank = isIncoming
+    ? account.bank_code
+    : (tx.receiverBank ?? tx.senderBank ?? null);
+
   // Insert transaction atomically with UNIQUE(bank_account_id, idempotency_key)
   try {
     await env.DB.prepare(
       `INSERT INTO transactions (
         id, workspace_id, bank_account_id, idempotency_key,
         bank_code, bank_bin, bank_tx_id, account_number, direction, amount, currency,
-        content, occurred_at, sender_name, sender_bank, source, email_message_id,
-        raw_hash, auth_status, auth_dkim_domain, is_test, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        content, occurred_at, sender_account, sender_name, sender_bank,
+        receiver_account, receiver_name, receiver_bank,
+        source, email_message_id, raw_hash, auth_status, auth_dkim_domain, is_test, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
       .bind(
         txRecordId,
@@ -205,8 +220,12 @@ export async function ingestRawEmailForAccount(
         tx.currency,
         tx.content,
         tx.occurredAt,
-        tx.senderName ?? null,
-        tx.senderBank ?? null,
+        dbSenderAccount,
+        dbSenderName,
+        dbSenderBank,
+        dbReceiverAccount,
+        dbReceiverName,
+        dbReceiverBank,
         storedSource,
         tx.emailMessageId ?? null,
         tx.rawHash,
@@ -227,8 +246,6 @@ export async function ingestRawEmailForAccount(
     }
     throw err;
   }
-
-  const isIncoming = tx.direction === 'in';
 
   // Layer 1 & Layer 2 parallel fetch (PERF-M3 & HIGH-5 & CRIT-3)
   const lookbackIso = new Date(nowMs - 48 * 3600 * 1000).toISOString();
@@ -380,7 +397,16 @@ export async function ingestRawEmailForAccount(
   const scheduledKeys = new Set<string>();
   const ruleRowById = new Map(ruleRows.results.map((r) => [r.id, r]));
 
-  const storedTx: UnifiedTransaction = { ...tx, id: txRecordId };
+  const storedTx: UnifiedTransaction = {
+    ...tx,
+    id: txRecordId,
+    senderAccount: dbSenderAccount ?? undefined,
+    senderName: dbSenderName ?? undefined,
+    senderBank: dbSenderBank ?? undefined,
+    receiverAccount: dbReceiverAccount ?? undefined,
+    receiverName: dbReceiverName ?? undefined,
+    receiverBank: dbReceiverBank ?? undefined,
+  };
 
   // Dispatch transaction.received to matched routing rules
   for (const match of routeMatches) {

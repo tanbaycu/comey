@@ -66,8 +66,12 @@ export interface UnifiedTransaction {
   currency: 'VND';
   content: string;
   occurredAt: string;
+  senderAccount?: string;
   senderName?: string;
   senderBank?: string;
+  receiverAccount?: string;
+  receiverName?: string;
+  receiverBank?: string;
   source: EmailSource;
   emailMessageId?: string;
   rawHash: string;

@@ -219,6 +219,7 @@ export const api = {
       amount: number;
       direction?: 'in' | 'out';
       content: string;
+      counterpartyAccount?: string;
       senderName?: string;
       senderBank?: string;
     }) =>

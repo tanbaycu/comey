@@ -14,6 +14,7 @@ import {
 import {
   buildDeterministicTxId,
   extractAccountToken,
+  extractCounterpartyFromContent,
   isOutgoingAmountText,
   matchesAccountNumber,
   parseStrictIncomingVndAmount,
@@ -156,6 +157,7 @@ function parseCakeLines(
     if (fallbackContent?.[1]) contentRaw = fallbackContent[1];
   }
   const content = stripTrailingEmailFooter(contentRaw);
+  const contentParties = extractCounterpartyFromContent(content);
 
   let txIdRaw = extractFieldAfterLabel(lines, 'Mã giao dịch');
   if (!txIdRaw) {
@@ -181,20 +183,68 @@ function parseCakeLines(
     }
   }
 
+  const ourAccountNumber = cleanExpected || cleanAccountDigits;
+  const rawSenderAccField = !isOutgoing
+    ? extractFieldAfterLabel(
+        lines,
+        'Tài khoản chuyển|Số tài khoản chuyển|Tài khoản người chuyển|STK người chuyển|Tài khoản nguồn|Từ tài khoản'
+      )
+    : '';
+  const extractedSenderAcc = rawSenderAccField ? extractAccountToken(rawSenderAccField) : '';
+
+  const rawReceiverAccField = isOutgoing
+    ? extractFieldAfterLabel(
+        lines,
+        'Tài khoản nhận|Tài khoản thụ hưởng|Số tài khoản nhận|STK người nhận|Tài khoản ghi có|Đến tài khoản'
+      )
+    : '';
+  const extractedReceiverAcc = rawReceiverAccField ? extractAccountToken(rawReceiverAccField) : '';
+
+  const explicitReceiverName = !isOutgoing
+    ? extractFieldAfterLabel(lines, 'Tên người nhận|Người nhận|Chủ tài khoản nhận')
+    : '';
+
+  const senderAccount = isOutgoing
+    ? ourAccountNumber
+    : extractedSenderAcc || contentParties.senderAccount || undefined;
+  const receiverAccount = isOutgoing
+    ? (extractedReceiverAcc && extractedReceiverAcc !== ourAccountNumber
+        ? extractedReceiverAcc
+        : undefined) ||
+      contentParties.receiverAccount ||
+      undefined
+    : ourAccountNumber;
+  const resolvedSenderName = isOutgoing
+    ? counterpartyName || contentParties.receiverName || undefined
+    : counterpartyName || contentParties.senderName || undefined;
+  const resolvedSenderBank = isOutgoing
+    ? counterpartyBank || contentParties.receiverBank || undefined
+    : counterpartyBank || undefined;
+  const resolvedReceiverName = isOutgoing
+    ? counterpartyName || contentParties.receiverName || undefined
+    : explicitReceiverName || contentParties.receiverName || undefined;
+  const resolvedReceiverBank = isOutgoing
+    ? counterpartyBank || contentParties.receiverBank || undefined
+    : BANK_CATALOG.CAKE.code;
+
   return {
     ok: true,
     transaction: {
       bankCode: BANK_CATALOG.CAKE.code,
       bankBin: BANK_CATALOG.CAKE.bin,
       txId,
-      accountNumber: cleanExpected || cleanAccountDigits,
+      accountNumber: ourAccountNumber,
       direction: isOutgoing ? 'out' : 'in',
       amount: transferAmount,
       currency: 'VND',
       content,
       occurredAt,
-      senderName: counterpartyName || undefined,
-      senderBank: counterpartyBank || undefined,
+      senderAccount,
+      senderName: resolvedSenderName,
+      senderBank: resolvedSenderBank,
+      receiverAccount,
+      receiverName: resolvedReceiverName,
+      receiverBank: resolvedReceiverBank,
       emailMessageId: email.messageId,
     },
   };

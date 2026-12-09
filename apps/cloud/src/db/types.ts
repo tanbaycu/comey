@@ -75,8 +75,12 @@ export interface TransactionRow {
   currency: string;
   content: string;
   occurred_at: string;
+  sender_account: string | null;
   sender_name: string | null;
   sender_bank: string | null;
+  receiver_account: string | null;
+  receiver_name: string | null;
+  receiver_bank: string | null;
   source: string;
   email_message_id: string | null;
   raw_hash: string;

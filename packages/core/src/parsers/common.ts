@@ -119,6 +119,57 @@ export function extractCleanTransferMemo(rawContent: string): string {
   return cleaned || original;
 }
 
+export interface ParsedInterbankParties {
+  senderAccount?: string;
+  senderName?: string;
+  receiverAccount?: string;
+  receiverName?: string;
+  receiverBank?: string;
+}
+
+/**
+ * Extract structured sender/receiver account numbers, holder names, and bank codes
+ * embedded in Vietnamese NAPAS/IBFT transfer strings (e.g.
+ * "MBVCB.17039.6343B.TESTTHU.CT tu 1045864832 TRAN MINH TAN toi 0835117727 TRAN MINH TAN tai CAKE").
+ */
+export function extractCounterpartyFromContent(rawContent: string): ParsedInterbankParties {
+  const normalized = String(rawContent || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return {};
+
+  const ctMatch =
+    /\b(?:CT\s+tu|chuyen\s+(?:tien\s+)?tu)\s+([0-9*xX]{5,24})\s+(.+?)\s+(?:toi|den)\s+([0-9*xX]{5,24})(?:\s+(.+))?$/i.exec(
+      normalized
+    );
+  if (!ctMatch) return {};
+
+  const senderAccount = (ctMatch[1] || '').trim() || undefined;
+  const senderName = (ctMatch[2] || '').replace(/[.;,-]+$/g, '').trim() || undefined;
+  const receiverAccount = (ctMatch[3] || '').trim() || undefined;
+  let receiverName: string | undefined;
+  let receiverBank: string | undefined;
+
+  const tail = (ctMatch[4] || '').trim();
+  if (tail) {
+    const taiMatch = /^(.+?)\s+tai\s+([A-Za-z0-9_-]{2,24})$/i.exec(tail);
+    if (taiMatch?.[1] && taiMatch?.[2]) {
+      receiverName = taiMatch[1].replace(/[.;,-]+$/g, '').trim() || undefined;
+      receiverBank = taiMatch[2].trim().toUpperCase() || undefined;
+    } else {
+      receiverName = tail.replace(/[.;,-]+$/g, '').trim() || undefined;
+    }
+  }
+
+  return {
+    senderAccount,
+    senderName,
+    receiverAccount,
+    receiverName,
+    receiverBank,
+  };
+}
+
 export function extractAccountToken(receiverRaw: string): string {
   const raw = String(receiverRaw || '');
   ACCOUNT_TOKEN_RE.lastIndex = 0;

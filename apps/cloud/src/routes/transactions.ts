@@ -1,11 +1,43 @@
-import { getBankMetadata, randomHex } from '@comey/core';
+import { extractCounterpartyFromContent, getBankMetadata, randomHex } from '@comey/core';
 import { Hono } from 'hono';
 import type { BankAccountRow, TransactionRow } from '../db/types.js';
 import type { AppContextEnv } from '../env.js';
 import { requireScope, requireWorkspaceAuth } from '../middleware/auth.js';
 import { ingestRawEmailForAccount } from '../services/ingest.js';
 
-function sanitizeTx(row: TransactionRow) {
+interface JoinedTransactionRow extends TransactionRow {
+  workspace_account_name?: string | null;
+}
+
+function sanitizeTx(row: JoinedTransactionRow) {
+  const parsed = extractCounterpartyFromContent(row.content);
+  const isOut = row.direction === 'out';
+  const ownName = row.workspace_account_name ?? null;
+
+  const senderAccount = isOut
+    ? row.sender_account || row.account_number || null
+    : row.sender_account || parsed.senderAccount || null;
+  const senderName = isOut
+    ? ownName || row.sender_name || null
+    : row.sender_name || parsed.senderName || null;
+  const senderBank = isOut ? row.bank_code : row.sender_bank || null;
+
+  const receiverAccount = isOut
+    ? row.receiver_account || parsed.receiverAccount || null
+    : row.receiver_account || row.account_number || parsed.receiverAccount || null;
+  const receiverName = isOut
+    ? row.receiver_name ||
+      (row.sender_name && row.sender_name !== ownName ? row.sender_name : null) ||
+      parsed.receiverName ||
+      null
+    : row.receiver_name || ownName || parsed.receiverName || null;
+  const receiverBank = isOut
+    ? row.receiver_bank ||
+      (row.sender_bank && row.sender_bank !== row.bank_code ? row.sender_bank : null) ||
+      parsed.receiverBank ||
+      null
+    : row.receiver_bank || row.bank_code || parsed.receiverBank || null;
+
   return {
     id: row.id,
     bankAccountId: row.bank_account_id,
@@ -18,8 +50,12 @@ function sanitizeTx(row: TransactionRow) {
     currency: row.currency,
     content: row.content,
     occurredAt: row.occurred_at,
-    senderName: row.sender_name,
-    senderBank: row.sender_bank,
+    senderAccount,
+    senderName,
+    senderBank,
+    receiverAccount,
+    receiverName,
+    receiverBank,
     source: row.source,
     authStatus: row.auth_status,
     authDkimDomain: row.auth_dkim_domain,
@@ -59,42 +95,44 @@ export function createTransactionRoutes(options?: {
       );
     }
 
-    const clauses: string[] = ['workspace_id = ?'];
+    const clauses: string[] = ['t.workspace_id = ?'];
     const params: Array<string | number> = [workspaceId];
 
     if (isTestKey) {
-      clauses.push('is_test = 1');
+      clauses.push('t.is_test = 1');
     } else if (!includeTest) {
-      clauses.push('is_test = 0');
+      clauses.push('t.is_test = 0');
     }
     if (bankAccountId) {
-      clauses.push('bank_account_id = ?');
+      clauses.push('t.bank_account_id = ?');
       params.push(bankAccountId);
     }
     if (orderCode) {
       // PERF-H4: matched_order_code is stored uppercase so index idx_transactions_ws_order_created is used
-      clauses.push('matched_order_code = ?');
+      clauses.push('t.matched_order_code = ?');
       params.push(orderCode);
     }
     if (direction === 'in' || direction === 'out') {
-      clauses.push('direction = ?');
+      clauses.push('t.direction = ?');
       params.push(direction);
     }
     if (since) {
-      clauses.push('occurred_at >= ?');
+      clauses.push('t.occurred_at >= ?');
       params.push(since);
     }
 
     params.push(limit);
 
     const rows = await c.env.DB.prepare(
-      `SELECT * FROM transactions
+      `SELECT t.*, ba.account_name AS workspace_account_name
+       FROM transactions t
+       LEFT JOIN bank_accounts ba ON ba.id = t.bank_account_id
        WHERE ${clauses.join(' AND ')}
-       ORDER BY created_at DESC
+       ORDER BY t.created_at DESC
        LIMIT ?`
     )
       .bind(...params)
-      .all<TransactionRow>();
+      .all<JoinedTransactionRow>();
 
     return c.json({
       ok: true,
@@ -107,10 +145,13 @@ export function createTransactionRoutes(options?: {
     const isTestKey = c.get('isTestKey');
     const id = c.req.param('id');
     const row = await c.env.DB.prepare(
-      `SELECT * FROM transactions WHERE id = ? AND workspace_id = ?`
+      `SELECT t.*, ba.account_name AS workspace_account_name
+       FROM transactions t
+       LEFT JOIN bank_accounts ba ON ba.id = t.bank_account_id
+       WHERE t.id = ? AND t.workspace_id = ?`
     )
       .bind(id, workspaceId)
-      .first<TransactionRow>();
+      .first<JoinedTransactionRow>();
 
     if (!row) {
       return c.json({ ok: false, error: 'Transaction not found' }, 404);
@@ -137,6 +178,7 @@ export function createTransactionRoutes(options?: {
       amount?: number;
       direction?: 'in' | 'out';
       content?: string;
+      counterpartyAccount?: string;
       senderName?: string;
       senderBank?: string;
       txId?: string;
@@ -172,6 +214,9 @@ export function createTransactionRoutes(options?: {
     const txId = String(body?.txId || '').trim() || `SIM${randomHex(6).toUpperCase()}`;
     const senderName = String(body?.senderName || 'SIMULATOR USER').trim();
     const senderBank = String(body?.senderBank || 'VCB').trim();
+    const counterpartyAccount =
+      String(body?.counterpartyAccount || '').replace(/[^\d*xX]/g, '').slice(0, 24) ||
+      (direction === 'out' ? '190333444555' : '1045864832');
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, '0');
     const vnTime = new Date(now.getTime() + 7 * 3600 * 1000);
@@ -200,6 +245,7 @@ export function createTransactionRoutes(options?: {
       subject: '[SIMULATOR] Thông báo biến động số dư',
       textBody: [
         `${isOutgoing ? 'Tài khoản nguồn' : 'Tài khoản nhận'}: ${account.account_number}`,
+        `${isOutgoing ? 'Tài khoản nhận' : 'Tài khoản chuyển'}: ${counterpartyAccount}`,
         `Số tiền: ${isOutgoing ? '-' : '+'}${formattedAmount} đ`,
         `Ngày giờ giao dịch: ${vnDateStr}`,
         `Mã giao dịch: ${txId}`,

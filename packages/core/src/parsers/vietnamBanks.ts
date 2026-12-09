@@ -10,6 +10,7 @@ import type {
 import {
   buildDeterministicTxId,
   extractAccountToken,
+  extractCounterpartyFromContent,
   isOutgoingAmountText,
   matchesAccountNumber,
   parseStrictIncomingVndAmount,
@@ -218,6 +219,52 @@ function parseLinesWithConfig(
 
   const senderName = senderNameLabels ? extractFieldAfterLabel(lines, senderNameLabels) : '';
   const senderBank = senderBankLabels ? extractFieldAfterLabel(lines, senderBankLabels) : '';
+  const contentParties = extractCounterpartyFromContent(content);
+  const ourAccountNumber = cleanExpected || cleanAccountDigits;
+
+  const rawSenderAccField = !isOutgoing
+    ? extractFieldAfterLabel(
+        lines,
+        'Tài khoản chuyển|Số tài khoản chuyển|Tài khoản người chuyển|STK người chuyển|Tài khoản nguồn|Từ tài khoản'
+      )
+    : '';
+  const extractedSenderAcc = rawSenderAccField ? extractAccountToken(rawSenderAccField) : '';
+
+  const rawReceiverAccField = isOutgoing
+    ? extractFieldAfterLabel(
+        lines,
+        'Tài khoản nhận|Tài khoản thụ hưởng|Số tài khoản nhận|STK người nhận|Tài khoản ghi có|Đến tài khoản'
+      )
+    : '';
+  const extractedReceiverAcc = rawReceiverAccField ? extractAccountToken(rawReceiverAccField) : '';
+
+  const explicitReceiverName = !isOutgoing
+    ? extractFieldAfterLabel(lines, 'Tên người nhận|Người nhận|Chủ tài khoản nhận')
+    : '';
+
+  const senderAccount = isOutgoing
+    ? ourAccountNumber
+    : extractedSenderAcc || contentParties.senderAccount || undefined;
+  const receiverAccount = isOutgoing
+    ? (extractedReceiverAcc && extractedReceiverAcc !== ourAccountNumber
+        ? extractedReceiverAcc
+        : undefined) ||
+      contentParties.receiverAccount ||
+      undefined
+    : ourAccountNumber;
+
+  const resolvedSenderName = isOutgoing
+    ? senderName || contentParties.receiverName || undefined
+    : senderName || contentParties.senderName || undefined;
+  const resolvedSenderBank = isOutgoing
+    ? senderBank || contentParties.receiverBank || undefined
+    : senderBank || undefined;
+  const resolvedReceiverName = isOutgoing
+    ? senderName || contentParties.receiverName || undefined
+    : explicitReceiverName || contentParties.receiverName || undefined;
+  const resolvedReceiverBank = isOutgoing
+    ? senderBank || contentParties.receiverBank || undefined
+    : config.bank.code;
 
   return {
     ok: true,
@@ -225,14 +272,18 @@ function parseLinesWithConfig(
       bankCode: config.bank.code,
       bankBin: config.bank.bin,
       txId,
-      accountNumber: cleanExpected || cleanAccountDigits,
+      accountNumber: ourAccountNumber,
       direction: isOutgoing ? 'out' : 'in',
       amount: transferAmount,
       currency: 'VND',
       content,
       occurredAt,
-      senderName: senderName || undefined,
-      senderBank: senderBank || undefined,
+      senderAccount,
+      senderName: resolvedSenderName,
+      senderBank: resolvedSenderBank,
+      receiverAccount,
+      receiverName: resolvedReceiverName,
+      receiverBank: resolvedReceiverBank,
       emailMessageId: email.messageId,
     },
   };

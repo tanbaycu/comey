@@ -280,7 +280,52 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
       `${ORIGIN}/qr?bank=MB&acc=0901234567&amount=150000&des=DON99&format=png`
     );
     expect(String(photoCall?.body?.caption)).toContain('150.000 đ');
-    expect(JSON.stringify(photoCall?.body?.reply_markup)).toContain('delqr');
+    const qrButtons = JSON.stringify(photoCall?.body?.reply_markup);
+    expect(qrButtons).toContain('"callback_data":"chkqr"');
+    expect(qrButtons).toContain('"style":"primary"');
+    expect(qrButtons).toContain('"callback_data":"delqr"');
+    expect(qrButtons).toContain('"style":"danger"');
+
+    // 7b. /qr with no args renders colored 1-tap preset pad, and qramt:50000 generates a 50k VietQR photo
+    const callsBeforePad = calls.length;
+    const padRes = await app.fetch(
+      new Request(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Bot-Api-Secret-Token': secretToken,
+        },
+        body: JSON.stringify({ message: { chat: { id: 55512345 }, text: '/qr' } }),
+      }),
+      env
+    );
+    expect(padRes.status).toBe(200);
+    const padCall = calls.slice(callsBeforePad).find((c) => c.url.endsWith('/sendMessage'));
+    expect(JSON.stringify(padCall?.body?.reply_markup)).toContain('"callback_data":"qramt:50000"');
+    expect(JSON.stringify(padCall?.body?.reply_markup)).toContain('"style":"success"');
+
+    const callsBeforePreset = calls.length;
+    const presetRes = await app.fetch(
+      new Request(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Bot-Api-Secret-Token': secretToken,
+        },
+        body: JSON.stringify({
+          callback_query: {
+            id: 'cb_qr_50k',
+            data: 'qramt:50000',
+            message: { message_id: 888, chat: { id: 55512345 } },
+          },
+        }),
+      }),
+      env
+    );
+    expect(presetRes.status).toBe(200);
+    const presetPhoto = calls.slice(callsBeforePreset).find((c) => c.url.endsWith('/sendPhoto'));
+    expect(presetPhoto).toBeDefined();
+    expect(String(presetPhoto?.body?.photo)).toContain('amount=50000');
 
     const checkCall = calls.find(
       (c) => c.url.endsWith('/sendMessage') && String(c.body?.text || '').includes('Tra cứu:')
@@ -421,6 +466,41 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     );
     const sessAfterOutData = (await sessAfterOut.json()) as { session: { status: string } };
     expect(sessAfterOutData.session.status).toBe('pending');
+
+    // 11. Web API GET /v1/transactions exposes full Sender & Receiver STKs, names, and banks
+    const txListResp = await app.fetch(
+      new Request(`${ORIGIN}/v1/transactions?limit=10`, { headers: { Cookie: cookie } }),
+      env
+    );
+    expect(txListResp.status).toBe(200);
+    const txListData = (await txListResp.json()) as {
+      transactions: Array<{
+        direction: 'in' | 'out';
+        content: string;
+        senderAccount: string | null;
+        senderName: string | null;
+        senderBank: string | null;
+        receiverAccount: string | null;
+        receiverName: string | null;
+        receiverBank: string | null;
+      }>;
+    };
+    const inTx = txListData.transactions.find(
+      (t) => t.direction === 'in' && t.content.includes('QRTEST1')
+    );
+    expect(inTx?.senderAccount).toBe('1045864832');
+    expect(inTx?.receiverAccount).toBe('0901234567');
+    expect(inTx?.receiverName).toBe('TRAN MINH TAN');
+    expect(inTx?.receiverBank).toBe('MB');
+
+    const outTx = txListData.transactions.find(
+      (t) => t.direction === 'out' && t.content.includes('CAFE45')
+    );
+    expect(outTx?.senderAccount).toBe('0901234567');
+    expect(outTx?.senderName).toBe('TRAN MINH TAN');
+    expect(outTx?.senderBank).toBe('MB');
+    expect(outTx?.receiverAccount).toBe('190333444555');
+    expect(outTx?.receiverName).toBe('HIGHLANDS COFFEE');
   });
 
   it('hard-locks public registration when ALLOW_PUBLIC_SIGNUP is false', async () => {
