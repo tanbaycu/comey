@@ -311,6 +311,7 @@ interface TgInlineButton {
   text: string;
   callback_data?: string;
   url?: string;
+  style?: 'primary' | 'success' | 'danger';
 }
 
 interface TgReplyMarkup {
@@ -326,10 +327,10 @@ function buildAdminIdView(chatId: string, baseUrl: string): TgView {
   const hostLabel = baseUrl.replace(/^https?:\/\//i, '');
   const keyboard: TgInlineButton[][] = [];
   if (baseUrl.startsWith('https://')) {
-    keyboard.push([{ text: 'Mở Web ↗', url: baseUrl }]);
+    keyboard.push([{ text: 'Mở Web ↗', url: baseUrl, style: 'primary' }]);
   }
   keyboard.push([
-    { text: 'QR cá nhân', callback_data: 'cmd:bank' },
+    { text: 'QR cá nhân', callback_data: 'cmd:bank', style: 'success' },
     { text: 'Menu', callback_data: 'cmd:home' },
   ]);
 
@@ -432,8 +433,8 @@ async function buildSuperHomeView(
 
   const keyboard: TgInlineButton[][] = [
     [
-      { text: 'QR cá nhân', callback_data: 'cmd:bank' },
-      { text: 'Tạo VietQR', callback_data: 'cmd:qrpad' },
+      { text: 'QR cá nhân', callback_data: 'cmd:bank', style: 'success' },
+      { text: 'Tạo VietQR', callback_data: 'cmd:qrpad', style: 'primary' },
     ],
     [
       { text: 'Biến động', callback_data: 'cmd:recent' },
@@ -478,7 +479,7 @@ function buildLinkPadView(): TgView {
         ],
         [
           { text: 'Menu', callback_data: 'cmd:home' },
-          { text: 'Đóng', callback_data: 'delmsg' },
+          { text: 'Đóng', callback_data: 'delmsg', style: 'danger' },
         ],
       ],
     },
@@ -501,7 +502,7 @@ function buildSplitPadView(): TgView {
         ],
         [
           { text: 'Menu', callback_data: 'cmd:home' },
-          { text: 'Đóng', callback_data: 'delmsg' },
+          { text: 'Đóng', callback_data: 'delmsg', style: 'danger' },
         ],
       ],
     },
@@ -517,7 +518,7 @@ function buildExportPadView(): TgView {
     reply_markup: {
       inline_keyboard: [
         [
-          { text: 'Tháng này', callback_data: 'exp:month' },
+          { text: 'Tháng này', callback_data: 'exp:month', style: 'primary' },
           { text: '7 ngày qua', callback_data: 'exp:7d' },
         ],
         [
@@ -600,11 +601,11 @@ async function buildMonthlyStatsView(
       inline_keyboard: [
         [
           { text: 'Hôm nay', callback_data: 'cmd:stats' },
-          { text: '✓ Tháng này', callback_data: 'cmd:stats:month' },
+          { text: '✓ Tháng này', callback_data: 'cmd:stats:month', style: 'primary' },
           { text: 'Đối tác', callback_data: 'cmd:stats:top' },
         ],
         [
-          { text: 'Xuất CSV tháng', callback_data: 'exp:month' },
+          { text: 'Xuất CSV tháng', callback_data: 'exp:month', style: 'success' },
           { text: 'Menu', callback_data: 'cmd:home' },
         ],
       ],
@@ -676,7 +677,7 @@ async function buildTopCounterpartiesView(
         [
           { text: 'Hôm nay', callback_data: 'cmd:stats' },
           { text: 'Tháng này', callback_data: 'cmd:stats:month' },
-          { text: '✓ Đối tác', callback_data: 'cmd:stats:top' },
+          { text: '✓ Đối tác', callback_data: 'cmd:stats:top', style: 'primary' },
         ],
         [
           { text: 'Làm mới', callback_data: 'cmd:stats:top' },
@@ -729,13 +730,33 @@ async function buildBudgetView(
     reply_markup: {
       inline_keyboard: [
         [
-          { text: `${budget === 3_000_000 ? '✓ ' : ''}3 triệu`, callback_data: 'setbudget:3000000' },
-          { text: `${budget === 5_000_000 ? '✓ ' : ''}5 triệu`, callback_data: 'setbudget:5000000' },
-          { text: `${budget === 10_000_000 ? '✓ ' : ''}10 triệu`, callback_data: 'setbudget:10000000' },
+          {
+            text: `${budget === 3_000_000 ? '✓ ' : ''}3 triệu`,
+            callback_data: 'setbudget:3000000',
+            ...(budget === 3_000_000 ? { style: 'success' as const } : {}),
+          },
+          {
+            text: `${budget === 5_000_000 ? '✓ ' : ''}5 triệu`,
+            callback_data: 'setbudget:5000000',
+            ...(budget === 5_000_000 ? { style: 'success' as const } : {}),
+          },
+          {
+            text: `${budget === 10_000_000 ? '✓ ' : ''}10 triệu`,
+            callback_data: 'setbudget:10000000',
+            ...(budget === 10_000_000 ? { style: 'success' as const } : {}),
+          },
         ],
         [
-          { text: `${budget === 15_000_000 ? '✓ ' : ''}15 triệu`, callback_data: 'setbudget:15000000' },
-          { text: 'Tắt hạn mức', callback_data: 'setbudget:0' },
+          {
+            text: `${budget === 15_000_000 ? '✓ ' : ''}15 triệu`,
+            callback_data: 'setbudget:15000000',
+            ...(budget === 15_000_000 ? { style: 'success' as const } : {}),
+          },
+          {
+            text: 'Tắt hạn mức',
+            callback_data: 'setbudget:0',
+            ...(budget > 0 ? { style: 'danger' as const } : {}),
+          },
           { text: 'Menu', callback_data: 'cmd:home' },
         ],
       ],
@@ -791,11 +812,13 @@ async function buildDebtsView(db: D1Database, workspaceId: string): Promise<TgVi
         btnRow.push({
           text: `QR #${idx + 1} (${d.person_name.slice(0, 10)})`,
           callback_data: `debtqr:${d.id}`,
+          style: 'primary',
         });
       }
       btnRow.push({
         text: `Đã xong #${idx + 1}`,
         callback_data: `debtok:${d.id}`,
+        style: 'success',
       });
       keyboard.push(btnRow);
     }
@@ -872,16 +895,18 @@ async function buildSystemView(
       {
         text: `Báo tiền: ${notifyOn ? 'Bật' : 'Tắt'}`,
         callback_data: 'toggle_notify',
+        style: notifyOn ? 'success' : 'danger',
       },
       {
         text: `Tổng kết 22h: ${digestOn ? 'Bật' : 'Tắt'}`,
         callback_data: 'toggle_digest',
+        ...(digestOn ? { style: 'primary' as const } : {}),
       },
     ],
     [
       { text: 'Tài khoản', callback_data: 'cmd:banks' },
       ...(baseUrl.startsWith('https://')
-        ? [{ text: 'Mở Web ↗', url: baseUrl }]
+        ? [{ text: 'Mở Web ↗', url: baseUrl, style: 'primary' as const }]
         : []),
     ],
     [{ text: 'Menu', callback_data: 'cmd:home' }],
@@ -908,7 +933,7 @@ function buildPersonalBankPickerView(): TgView {
           { text: 'ZaloPay', callback_data: 'myqr:zalopay' },
         ],
         [
-          { text: 'Tạo VietQR số tiền', callback_data: 'cmd:qrpad' },
+          { text: 'Tạo VietQR số tiền', callback_data: 'cmd:qrpad', style: 'primary' },
           { text: 'Menu', callback_data: 'cmd:home' },
         ],
       ],
@@ -930,6 +955,7 @@ function buildPersonalQrCaptionAndMarkup(item: PersonalBankQrEntry): {
     return {
       text: `${active ? '✓ ' : ''}${entry.label}`,
       callback_data: `myqr:${entry.key}`,
+      ...(active ? { style: 'success' as const } : {}),
     };
   };
 
@@ -939,7 +965,7 @@ function buildPersonalQrCaptionAndMarkup(item: PersonalBankQrEntry): {
       inline_keyboard: [
         [mkBtn(PERSONAL_BANK_QRS[0]!), mkBtn(PERSONAL_BANK_QRS[1]!)],
         [mkBtn(PERSONAL_BANK_QRS[2]!), mkBtn(PERSONAL_BANK_QRS[3]!), mkBtn(PERSONAL_BANK_QRS[4]!)],
-        [{ text: 'Đóng QR', callback_data: 'delqr' }],
+        [{ text: 'Đóng QR', callback_data: 'delqr', style: 'danger' }],
       ],
     },
   };
@@ -965,7 +991,7 @@ function buildQrPadView(): TgView {
         ],
         [
           { text: 'Menu', callback_data: 'cmd:home' },
-          { text: 'Đóng', callback_data: 'delmsg' },
+          { text: 'Đóng', callback_data: 'delmsg', style: 'danger' },
         ],
       ],
     },
@@ -1061,13 +1087,13 @@ async function buildStatsView(
     reply_markup: {
       inline_keyboard: [
         [
-          { text: '✓ Hôm nay', callback_data: 'cmd:stats' },
+          { text: '✓ Hôm nay', callback_data: 'cmd:stats', style: 'primary' },
           { text: 'Tháng này', callback_data: 'cmd:stats:month' },
           { text: 'Đối tác', callback_data: 'cmd:stats:top' },
         ],
         [
           { text: 'Làm mới', callback_data: 'cmd:stats' },
-          { text: 'Tạo VietQR', callback_data: 'cmd:qrpad' },
+          { text: 'Tạo VietQR', callback_data: 'cmd:qrpad', style: 'success' },
           { text: 'Menu', callback_data: 'cmd:home' },
         ],
       ],
@@ -1098,14 +1124,17 @@ async function buildRecentView(
         {
           text: `${filter === 'all' ? '✓ ' : ''}Tất cả`,
           callback_data: 'cmd:recent',
+          ...(filter === 'all' ? { style: 'primary' as const } : {}),
         },
         {
           text: `${filter === 'in' ? '✓ ' : ''}Tiền vào`,
           callback_data: 'cmd:recent:in',
+          ...(filter === 'in' ? { style: 'success' as const } : {}),
         },
         {
           text: `${filter === 'out' ? '✓ ' : ''}Tiền ra`,
           callback_data: 'cmd:recent:out',
+          ...(filter === 'out' ? { style: 'danger' as const } : {}),
         },
       ],
       [
@@ -1193,7 +1222,7 @@ async function buildCheckView(
   const reply_markup: TgReplyMarkup = {
     inline_keyboard: [
       [
-        { text: 'Tra lại', callback_data: `chk:${safeCbCode}` },
+        { text: 'Tra lại', callback_data: `chk:${safeCbCode}`, style: 'primary' },
         { text: 'Biến động', callback_data: 'cmd:recent' },
         { text: 'Menu', callback_data: 'cmd:home' },
       ],
@@ -1281,6 +1310,7 @@ async function buildCheckQuickPadView(
       {
         text: `Đang chờ: ${code} (${formatVndPlain(qr.expected_amount)})`,
         callback_data: `chk:${code}`,
+        style: 'primary',
       },
     ]);
   }
@@ -1348,6 +1378,7 @@ async function buildBanksView(db: D1Database, bot: TelegramBotRow): Promise<TgVi
       switchButtons.push({
         text: `${isDefault ? '✓ ' : ''}${shortName} *${acc.account_number.slice(-4)}`,
         callback_data: `setbank:${acc.id}`,
+        ...(isDefault ? { style: 'success' as const } : {}),
       });
     }
   }
@@ -1357,7 +1388,7 @@ async function buildBanksView(db: D1Database, bot: TelegramBotRow): Promise<TgVi
     keyboard.push(switchButtons.slice(i, i + 2));
   }
   keyboard.push([
-    { text: 'Tạo VietQR', callback_data: 'cmd:qrpad' },
+    { text: 'Tạo VietQR', callback_data: 'cmd:qrpad', style: 'primary' },
     { text: 'Menu', callback_data: 'cmd:home' },
   ]);
 
@@ -1992,8 +2023,8 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       const qrMarkup: TgReplyMarkup = {
         inline_keyboard: [
           [
-            { text: 'Kiểm tra', callback_data: 'chkqr' },
-            { text: 'Xóa QR', callback_data: 'delqr' },
+            { text: 'Kiểm tra', callback_data: 'chkqr', style: 'primary' },
+            { text: 'Xóa QR', callback_data: 'delqr', style: 'danger' },
           ],
         ],
       };
@@ -2148,7 +2179,7 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
         reply_markup: {
           inline_keyboard: [
             [
-              { text: 'Hoàn tác', callback_data: `undo_tx:${txRecordId}` },
+              { text: 'Hoàn tác', callback_data: `undo_tx:${txRecordId}`, style: 'danger' },
               { text: 'Thống kê', callback_data: 'cmd:stats' },
             ],
           ],
@@ -2191,8 +2222,9 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
           [2, 3, 4, 5].map((n) => ({
             text: `${n === safePeople ? '✓ ' : ''}${n} người`,
             callback_data: `splitn:${totalAmount}:${n}:${shortCbNote}`,
+            ...(n === safePeople ? { style: 'success' as const } : {}),
           })),
-          [{ text: 'Xóa QR', callback_data: 'delqr' }],
+          [{ text: 'Xóa QR', callback_data: 'delqr', style: 'danger' }],
         ],
       };
 
@@ -2295,11 +2327,11 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       const checkoutUrl = `${baseUrl}/p/${session.shortId}`;
       const keyboard: TgInlineButton[][] = [];
       if (checkoutUrl.startsWith('https://')) {
-        keyboard.push([{ text: 'Trang thanh toán ↗', url: checkoutUrl }]);
+        keyboard.push([{ text: 'Trang thanh toán ↗', url: checkoutUrl, style: 'primary' }]);
       }
       keyboard.push([
-        { text: 'Kiểm tra', callback_data: `chksess:${session.id}` },
-        { text: 'Hủy link', callback_data: `cancelsess:${session.id}` },
+        { text: 'Kiểm tra', callback_data: `chksess:${session.id}`, style: 'success' },
+        { text: 'Hủy link', callback_data: `cancelsess:${session.id}`, style: 'danger' },
       ]);
       keyboard.push([{ text: 'Menu', callback_data: 'cmd:home' }]);
 
@@ -3073,9 +3105,9 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
 
       const btnRow: TgInlineButton[] = [];
       if (!isPayable) {
-        btnRow.push({ text: 'Tạo QR thu', callback_data: `debtqr:${debtId}` });
+        btnRow.push({ text: 'Tạo QR thu', callback_data: `debtqr:${debtId}`, style: 'primary' });
       }
-      btnRow.push({ text: 'Đã xong', callback_data: `debtok:${debtId}` });
+      btnRow.push({ text: 'Đã xong', callback_data: `debtok:${debtId}`, style: 'success' });
 
       await replyText(
         [
@@ -3147,8 +3179,8 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       const kb: TgInlineButton[][] = [];
       if (absVal >= 1_000 && absVal <= MAX_QR_AMOUNT_VND) {
         kb.push([
-          { text: `Tạo QR ${formatVndPlain(absVal)}`, callback_data: `qramt:${absVal}` },
-          { text: 'Ghi chi', callback_data: `quickchi:${absVal}` },
+          { text: `Tạo QR ${formatVndPlain(absVal)}`, callback_data: `qramt:${absVal}`, style: 'success' },
+          { text: 'Ghi chi', callback_data: `quickchi:${absVal}`, style: 'danger' },
         ]);
       }
       kb.push([{ text: 'Menu', callback_data: 'cmd:home' }]);

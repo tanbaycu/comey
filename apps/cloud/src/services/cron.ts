@@ -227,7 +227,7 @@ export async function runScheduledMaintenance(
               reply_markup: {
                 inline_keyboard: [
                   [
-                    { text: 'Báo cáo tháng', callback_data: 'cmd:stats:month' },
+                    { text: 'Báo cáo tháng', callback_data: 'cmd:stats:month', style: 'primary' },
                     { text: 'Menu', callback_data: 'cmd:home' },
                   ],
                 ],

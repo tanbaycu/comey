@@ -298,10 +298,11 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     expect(String(photoCall?.body?.caption)).toContain('150.000 đ');
     const qrButtons = JSON.stringify(photoCall?.body?.reply_markup);
     expect(qrButtons).toContain('"callback_data":"chkqr"');
+    expect(qrButtons).toContain('"style":"primary"');
     expect(qrButtons).toContain('"callback_data":"delqr"');
-    expect(qrButtons).not.toContain('"style":');
+    expect(qrButtons).toContain('"style":"danger"');
 
-    // 7b. /qr with no args renders uniform minimalist 1-tap preset pad, and qramt:50000 generates a 50k VietQR photo
+    // 7b. /qr with no args renders minimalist preset pad (unstyled presets + red danger Đóng), and qramt:50000 generates a 50k VietQR photo
     const callsBeforePad = calls.length;
     const padRes = await app.fetch(
       new Request(webhookUrl, {
@@ -317,7 +318,7 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     expect(padRes.status).toBe(200);
     const padCall = calls.slice(callsBeforePad).find((c) => c.url.endsWith('/sendMessage'));
     expect(JSON.stringify(padCall?.body?.reply_markup)).toContain('"callback_data":"qramt:50000"');
-    expect(JSON.stringify(padCall?.body?.reply_markup)).not.toContain('"style":');
+    expect(JSON.stringify(padCall?.body?.reply_markup)).toContain('"style":"danger"');
 
     const callsBeforePreset = calls.length;
     const presetRes = await app.fetch(
@@ -650,7 +651,7 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
       expect(r.status).toBe(200);
     };
 
-    // /start Super Hub (minimalist, uniform buttons, zero emoji clutter)
+    // /start Super Hub (emoji-free minimalism + semantic Row 1 focal inline colors only)
     const cStart = calls.length;
     await sendBotCmd('/start');
     const hubMsg = calls.slice(cStart).find((c) => c.url.endsWith('/sendMessage'));
@@ -660,7 +661,14 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     const hubMarkup = JSON.stringify(hubMsg?.body?.reply_markup);
     expect(hubMarkup).toContain('"callback_data":"cmd:debts"');
     expect(hubMarkup).toContain('"callback_data":"cmd:export"');
-    expect(hubMarkup).not.toContain('"style":');
+    const hubRows = (
+      hubMsg?.body?.reply_markup as {
+        inline_keyboard: Array<Array<{ style?: string }>>;
+      }
+    )?.inline_keyboard;
+    expect(hubRows?.[0]?.[0]?.style).toBe('success');
+    expect(hubRows?.[0]?.[1]?.style).toBe('primary');
+    expect(hubRows?.slice(1).flat().every((b) => b.style === undefined)).toBe(true);
 
     // /chi 35k bun bo + undo_tx
     const cChi = calls.length;
