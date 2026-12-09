@@ -94,10 +94,19 @@ export type ParseResult =
       debugLines?: string[];
     };
 
+export interface BankParseOptions {
+  /** When true, also parse outgoing debit notifications as direction: 'out'. Defaults to false. */
+  includeOutgoing?: boolean;
+}
+
 export interface BankEmailParser {
   readonly bank: BankMetadata;
   canHandle(email: RawEmailInput): boolean;
-  parse(email: RawEmailInput, expectedAccountNo?: string): ParseResult;
+  parse(
+    email: RawEmailInput,
+    expectedAccountNo?: string,
+    options?: BankParseOptions
+  ): ParseResult;
 }
 
 export interface GmailForwardingConfirmation {

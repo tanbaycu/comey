@@ -118,6 +118,11 @@ export async function runScheduledMaintenance(
       .bind(apiLogCutoffIso)
       .run()
       .catch(() => {});
+
+    await env.DB.prepare(`DELETE FROM telegram_qr_messages WHERE expires_at <= ?`)
+      .bind(nowIso)
+      .run()
+      .catch(() => {});
   }
 
   return {

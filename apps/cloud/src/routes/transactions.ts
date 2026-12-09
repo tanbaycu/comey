@@ -44,6 +44,7 @@ export function createTransactionRoutes(options?: {
     const isTestKey = c.get('isTestKey');
     const bankAccountId = c.req.query('bankAccountId');
     const orderCode = c.req.query('orderCode')?.trim().toUpperCase();
+    const direction = c.req.query('direction')?.trim().toLowerCase();
     const since = c.req.query('since');
     const includeTestParam = c.req.query('includeTest');
     const includeTest = includeTestParam !== 'false';
@@ -74,6 +75,10 @@ export function createTransactionRoutes(options?: {
       // PERF-H4: matched_order_code is stored uppercase so index idx_transactions_ws_order_created is used
       clauses.push('matched_order_code = ?');
       params.push(orderCode);
+    }
+    if (direction === 'in' || direction === 'out') {
+      clauses.push('direction = ?');
+      params.push(direction);
     }
     if (since) {
       clauses.push('occurred_at >= ?');
@@ -130,6 +135,7 @@ export function createTransactionRoutes(options?: {
     const body = (await c.req.json().catch(() => null)) as {
       bankAccountId?: string;
       amount?: number;
+      direction?: 'in' | 'out';
       content?: string;
       senderName?: string;
       senderBank?: string;
@@ -139,6 +145,7 @@ export function createTransactionRoutes(options?: {
     } | null;
 
     const bankAccountId = String(body?.bankAccountId || '').trim();
+    const direction: 'in' | 'out' = body?.direction === 'out' ? 'out' : 'in';
     const amount = Math.floor(Number(body?.amount || 0));
     const content = String(body?.content || '').trim();
 
@@ -185,18 +192,19 @@ export function createTransactionRoutes(options?: {
         ? bankMeta.emailDomains[0]
         : 'cake.vn';
 
+    const isOutgoing = direction === 'out';
     const simulatedEmail = {
       source: 'simulator' as const,
       messageId: `<sim_${txId}@simulator.comey.local>`,
       from: `no-reply@${simDomain}`,
       subject: '[SIMULATOR] Thông báo biến động số dư',
       textBody: [
-        `Tài khoản nhận: ${account.account_number}`,
-        `Số tiền: +${formattedAmount} đ`,
+        `${isOutgoing ? 'Tài khoản nguồn' : 'Tài khoản nhận'}: ${account.account_number}`,
+        `Số tiền: ${isOutgoing ? '-' : '+'}${formattedAmount} đ`,
         `Ngày giờ giao dịch: ${vnDateStr}`,
         `Mã giao dịch: ${txId}`,
-        `Tên người chuyển: ${senderName}`,
-        `Ngân hàng chuyển: ${senderBank}`,
+        `${isOutgoing ? 'Tên người nhận' : 'Tên người chuyển'}: ${senderName}`,
+        `${isOutgoing ? 'Ngân hàng nhận' : 'Ngân hàng chuyển'}: ${senderBank}`,
         `Nội dung giao dịch: ${content}`,
       ].join('\n'),
     };

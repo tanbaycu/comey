@@ -9,7 +9,7 @@ import {
   ShieldCheck as PhShieldCheck,
 } from '@phosphor-icons/react';
 import { ArrowRight, Eye, EyeOff, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, ApiError } from '../lib/api';
 import type { UserInfo, WorkspaceInfo } from '../lib/types';
 import { BANK_CODES_ALL, BankEmblem, BankLogo } from './BankEmblem';
@@ -34,6 +34,7 @@ export function LandingAuthView({
   onAuthenticated: (user: UserInfo, workspace: WorkspaceInfo) => void;
 }) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [allowSignup, setAllowSignup] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -47,7 +48,26 @@ export function LandingAuthView({
 
   const pwStrength = scorePassword(password);
 
+  useEffect(() => {
+    let active = true;
+    void fetch('/health', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active) return;
+        const enabled = Boolean((data as { allowPublicSignup?: boolean } | null)?.allowPublicSignup);
+        setAllowSignup(enabled);
+        if (!enabled) {
+          setMode('login');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   function switchMode(next: 'login' | 'register') {
+    if (!allowSignup && next === 'register') return;
     setMode(next);
     setFieldErrors({});
     setFormError('');
@@ -128,12 +148,12 @@ export function LandingAuthView({
           <button
             type="button"
             onClick={() => {
-              switchMode('register');
+              switchMode(allowSignup ? 'register' : 'login');
               document.getElementById('auth-panel')?.scrollIntoView({ behavior: 'smooth' });
             }}
             className="cm-btn cm-btn-primary"
           >
-            Bắt đầu sử dụng
+            {allowSignup ? 'Bắt đầu sử dụng' : 'Đăng nhập Quản trị'}
           </button>
         </div>
       </header>
@@ -173,16 +193,33 @@ export function LandingAuthView({
               </div>
 
               <div id="auth-panel" className="cm-panel p-6 space-y-5">
-                <SegmentedControl
-                  value={mode}
-                  onChange={switchMode}
-                  ariaLabel="Chọn hình thức xác thực"
-                  fullWidth
-                  options={[
-                    { value: 'login', label: 'Đăng nhập' },
-                    { value: 'register', label: 'Tạo tài khoản' },
-                  ]}
-                />
+                {allowSignup ? (
+                  <SegmentedControl
+                    value={mode}
+                    onChange={switchMode}
+                    ariaLabel="Chọn hình thức xác thực"
+                    fullWidth
+                    options={[
+                      { value: 'login', label: 'Đăng nhập' },
+                      { value: 'register', label: 'Tạo tài khoản' },
+                    ]}
+                  />
+                ) : (
+                  <div className="rounded-[8px] border border-black/[0.08] bg-[#FAFAFA] px-3.5 py-3 flex items-start gap-3">
+                    <span className="cm-kpi-badge shrink-0 mt-0.5">
+                      <LockKey size={16} weight="duotone" className="text-[#09090B]" />
+                    </span>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-[13px] font-semibold text-[#09090B]">
+                        Workspace Quản trị riêng tư
+                      </div>
+                      <p className="text-[12px] text-[#52525B] leading-relaxed">
+                        Hệ thống đang khóa đăng ký công khai. Chỉ tài khoản Quản trị viên được phép
+                        đăng nhập.
+                      </p>
+                    </div>
+                  </div>
+                )}
 
                 <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
                   {mode === 'register' && (

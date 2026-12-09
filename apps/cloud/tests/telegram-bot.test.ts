@@ -146,13 +146,15 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     expect(botData.webhookSynced).toBe(true);
     expect(botData.bot.botUsername).toBe('comey_pay_bot');
 
-    // Verify setWebhook was invoked with secret_token and URL
+    // Verify setWebhook was invoked with secret_token, URL, callback_query, and setMyCommands
     const setWebhookCall = calls.find((c) => c.url.endsWith('/setWebhook'));
     expect(setWebhookCall).toBeDefined();
     const webhookUrl = String(setWebhookCall?.body?.url || '');
     const secretToken = String(setWebhookCall?.body?.secret_token || '');
     expect(webhookUrl).toMatch(/^https:\/\/pay\.comey\.test\/telegram\/webhook\/tgwh_/);
     expect(secretToken.length).toBeGreaterThanOrEqual(32);
+    expect(setWebhookCall?.body?.allowed_updates).toEqual(['message', 'callback_query']);
+    expect(calls.some((c) => c.url.endsWith('/setMyCommands'))).toBe(true);
 
     // Verify GET /v1/telegram-bots never leaks token or secrets
     const listResp = await app.fetch(
@@ -278,19 +280,176 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
       `${ORIGIN}/qr?bank=MB&acc=0901234567&amount=150000&des=DON99&format=png`
     );
     expect(String(photoCall?.body?.caption)).toContain('150.000 đ');
+    expect(JSON.stringify(photoCall?.body?.reply_markup)).toContain('delqr');
 
     const checkCall = calls.find(
-      (c) => c.url.endsWith('/sendMessage') && String(c.body?.text || '').includes('Kết quả tra cứu')
+      (c) => c.url.endsWith('/sendMessage') && String(c.body?.text || '').includes('Tra cứu:')
     );
     expect(checkCall).toBeDefined();
     expect(String(checkCall?.body?.text)).toContain('PAID');
 
     const banksCall = calls.find(
-      (c) =>
-        c.url.endsWith('/sendMessage') &&
-        String(c.body?.text || '').includes('Tài khoản ngân hàng đang kết nối')
+      (c) => c.url.endsWith('/sendMessage') && String(c.body?.text || '').includes('Tài khoản (')
     );
     expect(banksCall).toBeDefined();
     expect(String(banksCall?.body?.text)).toContain('0901234567');
+
+    // 8. Auto-delete paid /qr photo when matching incoming payment arrives (with raw MBVCB memo)
+    const callsBeforeQr = calls.length;
+    const qrRes = await app.fetch(
+      new Request(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Bot-Api-Secret-Token': secretToken,
+        },
+        body: JSON.stringify({ message: { chat: { id: 55512345 }, text: '/qr 150k QRTEST1' } }),
+      }),
+      env
+    );
+    expect(qrRes.status).toBe(200);
+    const qrPhotoCallIdx = calls.findIndex((c, idx) => idx >= callsBeforeQr && c.url.endsWith('/sendPhoto'));
+    expect(qrPhotoCallIdx).toBeGreaterThanOrEqual(callsBeforeQr);
+    // Mock fetch returns result.message_id = calls.length at call time (1-based index = qrPhotoCallIdx + 1)
+    const expectedQrMessageId = qrPhotoCallIdx + 1;
+
+    const callsBeforePaid = calls.length;
+    const paidSimResp = await app.fetch(
+      new Request(`${ORIGIN}/v1/simulator/transfer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: ORIGIN },
+        body: JSON.stringify({
+          bankAccountId,
+          amount: 150_000,
+          content:
+            'MBVCB.17039842796.6343BFTVG2RMBM7E.QRTEST1.CT tu 1045864832 TRAN MINH TAN toi 0901234567 TRAN MINH TAN tai MB',
+        }),
+      }),
+      env
+    );
+    expect(paidSimResp.status).toBe(200);
+
+    const deleteCall = calls
+      .slice(callsBeforePaid)
+      .find((c) => c.url.endsWith('/deleteMessage') && c.body?.message_id === expectedQrMessageId);
+    expect(deleteCall).toBeDefined();
+    expect(String(deleteCall?.body?.chat_id)).toBe('55512345');
+
+    const paidAlert = calls
+      .slice(callsBeforePaid)
+      .find((c) => c.url.endsWith('/sendMessage') && String(c.body?.text || '').includes('✓ QR'));
+    expect(paidAlert).toBeDefined();
+    expect(String(paidAlert?.body?.text)).toContain('<code>QRTEST1</code>');
+    expect(String(paidAlert?.body?.text)).not.toContain('MBVCB.17039842796');
+
+    // 9. Manual inline button callback_query "delqr" deletes QR photo cleanly
+    const callsBeforeCb = calls.length;
+    const cbRes = await app.fetch(
+      new Request(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Bot-Api-Secret-Token': secretToken,
+        },
+        body: JSON.stringify({
+          callback_query: {
+            id: 'cb_del_01',
+            data: 'delqr',
+            message: { message_id: 777, chat: { id: 55512345 } },
+          },
+        }),
+      }),
+      env
+    );
+    expect(cbRes.status).toBe(200);
+    expect(
+      calls
+        .slice(callsBeforeCb)
+        .some((c) => c.url.endsWith('/deleteMessage') && c.body?.message_id === 777)
+    ).toBe(true);
+    expect(
+      calls
+        .slice(callsBeforeCb)
+        .some((c) => c.url.endsWith('/answerCallbackQuery') && c.body?.callback_query_id === 'cb_del_01')
+    ).toBe(true);
+
+    // 10. Outgoing transfer (-45.000 đ) sends red alert and does NOT mark pending sessions paid
+    const pendingSessResp = await app.fetch(
+      new Request(`${ORIGIN}/v1/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: ORIGIN },
+        body: JSON.stringify({
+          bankAccountId,
+          orderCode: 'CAFE45',
+          amount: 45_000,
+          ttlSeconds: 900,
+        }),
+      }),
+      env
+    );
+    expect(pendingSessResp.status).toBe(201);
+    const pendingSessData = (await pendingSessResp.json()) as { session: { id: string } };
+
+    const callsBeforeOut = calls.length;
+    const outSimResp = await app.fetch(
+      new Request(`${ORIGIN}/v1/simulator/transfer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: ORIGIN },
+        body: JSON.stringify({
+          bankAccountId,
+          direction: 'out',
+          amount: 45_000,
+          content: 'Mua ca phe CAFE45',
+          senderName: 'HIGHLANDS COFFEE',
+        }),
+      }),
+      env
+    );
+    expect(outSimResp.status).toBe(200);
+    const outAlert = calls
+      .slice(callsBeforeOut)
+      .find((c) => c.url.endsWith('/sendMessage') && String(c.body?.text || '').includes('🔴'));
+    expect(outAlert).toBeDefined();
+    expect(String(outAlert?.body?.text)).toContain('-45.000 đ');
+    expect(String(outAlert?.body?.text)).toContain('HIGHLANDS COFFEE');
+
+    const sessAfterOut = await app.fetch(
+      new Request(`${ORIGIN}/v1/sessions/${pendingSessData.session.id}`, {
+        headers: { Cookie: cookie },
+      }),
+      env
+    );
+    const sessAfterOutData = (await sessAfterOut.json()) as { session: { status: string } };
+    expect(sessAfterOutData.session.status).toBe('pending');
+  });
+
+  it('hard-locks public registration when ALLOW_PUBLIC_SIGNUP is false', async () => {
+    const calls: RecordedTelegramCall[] = [];
+    const { env, app } = setupTestEnv(calls);
+
+    // Bootstrap first owner while signup is enabled
+    await bootstrapWorkspace(app, env);
+
+    // Lock public signup
+    const lockedEnv: Env = { ...env, ALLOW_PUBLIC_SIGNUP: 'false' };
+
+    const healthResp = await app.fetch(new Request(`${ORIGIN}/health`), lockedEnv);
+    expect(healthResp.status).toBe(200);
+    const healthData = (await healthResp.json()) as { ok: boolean; allowPublicSignup: boolean };
+    expect(healthData.allowPublicSignup).toBe(false);
+
+    const regResp = await app.fetch(
+      new Request(`${ORIGIN}/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+        body: JSON.stringify({
+          email: 'stranger@example.com',
+          password: 'Password123!',
+          name: 'Stranger',
+        }),
+      }),
+      lockedEnv
+    );
+    expect(regResp.status).toBe(403);
   });
 });

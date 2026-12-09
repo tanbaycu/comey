@@ -247,25 +247,26 @@ function parseCakeStandalone_(msg, authResults) {
   }
 
   var trimmedAmt = amountRaw.trim();
-  if (trimmedAmt.charAt(0) === '-') {
-    return { valid: false, ignored: true, reason: 'Outgoing transfer ignored' };
-  }
-  if (trimmedAmt.charAt(0) !== '+') {
-    return { valid: false, reason: 'Amount does not start with +' };
+  var isOutgoing = trimmedAmt.charAt(0) === '-';
+  if (!isOutgoing && trimmedAmt.charAt(0) !== '+') {
+    return { valid: false, reason: 'Amount must start with + or -' };
   }
 
-  var amtMatch = trimmedAmt.match(/^\\+\\s*(?:(\\d{1,3}(?:\\.\\d{3})+)(?:,00)?|(\\d{1,3}(?:,\\d{3})+)(?:\\.00)?|(\\d+)(?:[.,]00)?)(?:\\s*(?:đ|₫|vnd)(?=$|[\\s(,;.])|(?=$|[\\s(]))/i);
+  var amtMatch = trimmedAmt.match(/^[+-]\\s*(?:(\\d{1,3}(?:\\.\\d{3})+)(?:,00)?|(\\d{1,3}(?:,\\d{3})+)(?:\\.00)?|(\\d+)(?:[.,]00)?)(?:\\s*(?:đ|₫|vnd)(?=$|[\\s(,;.])|(?=$|[\\s(]))/i);
   var amtNumStr = amtMatch ? (amtMatch[1] || amtMatch[2] || amtMatch[3] || '').replace(/[.,]/g, '') : '';
   var amount = amtNumStr ? Number(amtNumStr) : NaN;
   if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 10000000000) {
     return { valid: false, reason: 'Invalid amount: ' + amountRaw };
   }
 
-  var receiverAcc = extractFieldAfterLabel_(lines, 'Tài khoản nhận|Tài khoản thụ hưởng|Số tài khoản nhận');
+  var accountLabelPattern = isOutgoing
+    ? 'Tài khoản nguồn|Tài khoản trích nợ|Tài khoản ghi nợ|Tài khoản chuyển|Từ tài khoản|Tài khoản nhận|Tài khoản thụ hưởng|Số tài khoản nhận'
+    : 'Tài khoản nhận|Tài khoản thụ hưởng|Số tài khoản nhận';
+  var accountField = extractFieldAfterLabel_(lines, accountLabelPattern);
   var accTokenRe = /(?:^|[^A-Za-z0-9])([0-9*xX](?:[0-9*xX]|[\\s-](?=[0-9*xX]))*)(?![A-Za-z0-9])/g;
   var accToken = '';
   var accM;
-  while ((accM = accTokenRe.exec(String(receiverAcc || ''))) !== null) {
+  while ((accM = accTokenRe.exec(String(accountField || ''))) !== null) {
     var cand = accM[1] ? accM[1].replace(/[\\s-]/g, '') : '';
     if (/\\d/.test(cand)) {
       accToken = cand;
@@ -285,18 +286,29 @@ function parseCakeStandalone_(msg, authResults) {
     }
   }
   if (!accMatches) {
-    return { valid: false, ignored: true, reason: 'Receiver account mismatch (' + receiverAcc + ')' };
+    return { valid: false, ignored: true, reason: 'Account mismatch (' + accountField + ')' };
   }
 
   var txIdRaw = extractFieldAfterLabel_(lines, 'Mã giao dịch');
   var txId = String(txIdRaw || '').replace(/[^\\w-]/g, '');
   if (!txId || txId.length < 4) {
-    return { valid: false, reason: 'Missing Mã giao dịch' };
+    if (isOutgoing) {
+      txId = 'OUT_' + String(msg.getId() || Date.now()).replace(/[^\\w-]/g, '').slice(0, 24);
+    } else {
+      return { valid: false, reason: 'Missing Mã giao dịch' };
+    }
   }
 
-  var content = extractFieldAfterLabel_(lines, 'Nội dung giao dịch')
+  var content = extractFieldAfterLabel_(lines, 'Nội dung giao dịch|Mô tả giao dịch|Diễn giải')
     .replace(/\\s*Cảm ơn bạn đã sử dụng dịch vụ[\\s\\S]*$/i, '')
     .trim();
+
+  var counterpartyName = isOutgoing
+    ? extractFieldAfterLabel_(lines, 'Tên người nhận|Người nhận|Tên người thụ hưởng|Người thụ hưởng|Đơn vị chấp nhận thẻ|Tên người chuyển')
+    : extractFieldAfterLabel_(lines, 'Tên người chuyển');
+  var counterpartyBank = isOutgoing
+    ? extractFieldAfterLabel_(lines, 'Ngân hàng nhận|Ngân hàng thụ hưởng|Ngân hàng chuyển')
+    : extractFieldAfterLabel_(lines, 'Ngân hàng chuyển');
 
   return {
     valid: true,
@@ -306,13 +318,13 @@ function parseCakeStandalone_(msg, authResults) {
       bankBin: '546034',
       txId: txId,
       accountNumber: COMEY_CONFIG.EXPECTED_ACCOUNT_NO,
-      direction: 'in',
+      direction: isOutgoing ? 'out' : 'in',
       amount: amount,
       currency: 'VND',
       content: content,
-      occurredAt: extractFieldAfterLabel_(lines, 'Ngày giờ giao dịch') || msg.getDate().toISOString(),
-      senderName: extractFieldAfterLabel_(lines, 'Tên người chuyển') || '',
-      senderBank: extractFieldAfterLabel_(lines, 'Ngân hàng chuyển') || '',
+      occurredAt: extractFieldAfterLabel_(lines, 'Ngày giờ giao dịch|Thời gian giao dịch') || msg.getDate().toISOString(),
+      senderName: counterpartyName || '',
+      senderBank: counterpartyBank || '',
       emailMessageId: msg.getId(),
       dkimSigner: dkimCheck.signer
     }

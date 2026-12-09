@@ -3,6 +3,7 @@ import { extractDomain } from '../security/emailAuth.js';
 import type {
   BankEmailParser,
   BankMetadata,
+  BankParseOptions,
   ParseResult,
   RawEmailInput,
 } from '../types.js';
@@ -12,6 +13,7 @@ import {
   isOutgoingAmountText,
   matchesAccountNumber,
   parseStrictIncomingVndAmount,
+  parseStrictOutgoingVndAmount,
 } from './common.js';
 import {
   extractFieldAfterLabel,
@@ -39,11 +41,19 @@ function domainMatchesList(senderFrom: string, domains: readonly string[]): bool
   return domains.some((d) => domain === d || domain.endsWith(`.${d}`));
 }
 
+const OUTGOING_DEBIT_AMOUNT_LABELS = 'Số tiền ghi nợ|Số tiền trích nợ|Ghi nợ';
+const OUTGOING_ACCOUNT_LABELS =
+  'Tài khoản nguồn|Tài khoản trích nợ|Tài khoản ghi nợ|Tài khoản chuyển|Từ tài khoản';
+const OUTGOING_RECIPIENT_LABELS =
+  'Tên người nhận|Người nhận|Tên người thụ hưởng|Người thụ hưởng|Đơn vị chấp nhận thẻ|To';
+const OUTGOING_RECIPIENT_BANK_LABELS = 'Ngân hàng nhận|Ngân hàng thụ hưởng';
+
 function parseLinesWithConfig(
   lines: string[],
   email: RawEmailInput,
   config: GenericVnBankParserConfig,
-  expectedAccountNo?: string
+  expectedAccountNo?: string,
+  options?: BankParseOptions
 ): ParseResult {
   let cachedJoined: string | null = null;
   const getJoinedText = (): string => {
@@ -53,20 +63,37 @@ function parseLinesWithConfig(
     return cachedJoined;
   };
 
-  let amountRaw = extractFieldAfterLabel(lines, config.amountLabels);
+  let inferredOutgoing = false;
+  let amountRaw = extractFieldAfterLabel(lines, OUTGOING_DEBIT_AMOUNT_LABELS);
+  if (amountRaw) {
+    inferredOutgoing = true;
+  } else {
+    amountRaw = extractFieldAfterLabel(lines, config.amountLabels);
+  }
   if (!amountRaw) {
     const joined = getJoinedText();
-    const labelFallback = joined.match(
-      new RegExp(`(?:${config.amountLabels})[\\s\\t:]*([+-]?\\s*\\d[\\d.,]*\\s*(?:đ|₫|VND)?)`, 'i')
+    const debitFallback = joined.match(
+      new RegExp(
+        `(?:${OUTGOING_DEBIT_AMOUNT_LABELS})[\\s\\t:]*([+-]?\\s*\\d[\\d.,]*\\s*(?:đ|₫|VND)?)`,
+        'i'
+      )
     );
-    if (labelFallback?.[1]) {
-      amountRaw = labelFallback[1];
+    if (debitFallback?.[1]) {
+      amountRaw = debitFallback[1];
+      inferredOutgoing = true;
     } else {
-      const inlineSigned = joined.match(
-        /(?<![A-Za-z0-9])([+-]\s*\d{1,3}(?:[.,]\d{3})+(?:[.,]00)?\s*(?:đ|₫|VND)|[+-]\s*\d{4,12}\s*(?:đ|₫|VND))/i
+      const labelFallback = joined.match(
+        new RegExp(`(?:${config.amountLabels})[\\s\\t:]*([+-]?\\s*\\d[\\d.,]*\\s*(?:đ|₫|VND)?)`, 'i')
       );
-      if (inlineSigned?.[1]) {
-        amountRaw = inlineSigned[1];
+      if (labelFallback?.[1]) {
+        amountRaw = labelFallback[1];
+      } else {
+        const inlineSigned = joined.match(
+          /(?<![A-Za-z0-9])([+-]\s*\d{1,3}(?:[.,]\d{3})+(?:[.,]00)?\s*(?:đ|₫|VND)|[+-]\s*\d{4,12}\s*(?:đ|₫|VND))/i
+        );
+        if (inlineSigned?.[1]) {
+          amountRaw = inlineSigned[1];
+        }
       }
     }
   }
@@ -86,7 +113,8 @@ function parseLinesWithConfig(
   }
 
   const trimmedAmt = amountRaw.trim();
-  if (isOutgoingAmountText(trimmedAmt)) {
+  const isOutgoing = isOutgoingAmountText(trimmedAmt) || inferredOutgoing;
+  if (isOutgoing && !options?.includeOutgoing) {
     return {
       ok: false,
       ignored: true,
@@ -96,9 +124,11 @@ function parseLinesWithConfig(
     };
   }
 
-  const transferAmount = parseStrictIncomingVndAmount(trimmedAmt, {
-    allowUnsignedPositive: true,
-  });
+  const transferAmount = isOutgoing
+    ? isOutgoingAmountText(trimmedAmt)
+      ? parseStrictOutgoingVndAmount(trimmedAmt)
+      : parseStrictIncomingVndAmount(trimmedAmt, { allowUnsignedPositive: true })
+    : parseStrictIncomingVndAmount(trimmedAmt, { allowUnsignedPositive: true });
   if (transferAmount === null) {
     return {
       ok: false,
@@ -108,32 +138,37 @@ function parseLinesWithConfig(
     };
   }
 
-  let receiverRaw = extractFieldAfterLabel(lines, config.accountLabels);
-  if (!receiverRaw) {
+  const accountLabels = isOutgoing
+    ? `${OUTGOING_ACCOUNT_LABELS}|${config.accountLabels}`
+    : config.accountLabels;
+  let accountRaw = extractFieldAfterLabel(lines, accountLabels);
+  if (!accountRaw) {
     const fallbackAcc = getJoinedText().match(
-      new RegExp(`(?:${config.accountLabels})[\\s\\t:]*([^\\n]+)`, 'i')
+      new RegExp(`(?:${accountLabels})[\\s\\t:]*([^\\n]+)`, 'i')
     );
-    if (fallbackAcc?.[1]) receiverRaw = fallbackAcc[1].trim();
+    if (fallbackAcc?.[1]) accountRaw = fallbackAcc[1].trim();
   }
 
-  const receiverToken = extractAccountToken(receiverRaw);
-  const cleanReceiverDigits = receiverToken.replace(/\D/g, '');
-  if (!receiverToken || !cleanReceiverDigits) {
+  const accountToken = extractAccountToken(accountRaw);
+  const cleanAccountDigits = accountToken.replace(/\D/g, '');
+  if (!accountToken || !cleanAccountDigits) {
     return {
       ok: false,
       quarantine: true,
-      reason: `Missing receiver account number in ${config.bank.shortName} email`,
+      reason: isOutgoing
+        ? `Missing source account number in ${config.bank.shortName} email`
+        : `Missing receiver account number in ${config.bank.shortName} email`,
       debugLines: lines.slice(0, 12),
     };
   }
 
   const cleanExpected = String(expectedAccountNo || '').replace(/\D/g, '');
-  if (cleanExpected && !matchesAccountNumber(receiverToken, cleanExpected)) {
+  if (cleanExpected && !matchesAccountNumber(accountToken, cleanExpected)) {
     return {
       ok: false,
       ignored: true,
       quarantine: false,
-      reason: `Account mismatch (got ${receiverToken}, expected ${cleanExpected})`,
+      reason: `Account mismatch (got ${accountToken}, expected ${cleanExpected})`,
     };
   }
 
@@ -170,12 +205,19 @@ function parseLinesWithConfig(
     );
   }
 
-  const senderName = config.senderLabels
-    ? extractFieldAfterLabel(lines, config.senderLabels)
-    : '';
-  const senderBank = config.senderBankLabels
-    ? extractFieldAfterLabel(lines, config.senderBankLabels)
-    : '';
+  const senderNameLabels = isOutgoing
+    ? config.senderLabels
+      ? `${OUTGOING_RECIPIENT_LABELS}|${config.senderLabels}`
+      : OUTGOING_RECIPIENT_LABELS
+    : config.senderLabels;
+  const senderBankLabels = isOutgoing
+    ? config.senderBankLabels
+      ? `${OUTGOING_RECIPIENT_BANK_LABELS}|${config.senderBankLabels}`
+      : OUTGOING_RECIPIENT_BANK_LABELS
+    : config.senderBankLabels;
+
+  const senderName = senderNameLabels ? extractFieldAfterLabel(lines, senderNameLabels) : '';
+  const senderBank = senderBankLabels ? extractFieldAfterLabel(lines, senderBankLabels) : '';
 
   return {
     ok: true,
@@ -183,8 +225,8 @@ function parseLinesWithConfig(
       bankCode: config.bank.code,
       bankBin: config.bank.bin,
       txId,
-      accountNumber: cleanExpected || cleanReceiverDigits,
-      direction: 'in',
+      accountNumber: cleanExpected || cleanAccountDigits,
+      direction: isOutgoing ? 'out' : 'in',
       amount: transferAmount,
       currency: 'VND',
       content,
@@ -206,16 +248,26 @@ export function createBankEmailParser(
       return domainMatchesList(email.from, config.domains);
     },
 
-    parse(email: RawEmailInput, expectedAccountNo?: string): ParseResult {
+    parse(
+      email: RawEmailInput,
+      expectedAccountNo?: string,
+      options?: BankParseOptions
+    ): ParseResult {
       const htmlLines = email.htmlBody ? htmlToStructuredLines(email.htmlBody) : [];
       if (htmlLines.length > 0) {
-        const res = parseLinesWithConfig(htmlLines, email, config, expectedAccountNo);
+        const res = parseLinesWithConfig(htmlLines, email, config, expectedAccountNo, options);
         if (res.ok || res.outgoing || !email.textBody) {
           return res;
         }
         const plainLines = htmlToStructuredLines(email.textBody);
         if (plainLines.length > 0) {
-          const fallbackRes = parseLinesWithConfig(plainLines, email, config, expectedAccountNo);
+          const fallbackRes = parseLinesWithConfig(
+            plainLines,
+            email,
+            config,
+            expectedAccountNo,
+            options
+          );
           if (fallbackRes.ok || fallbackRes.outgoing) {
             return fallbackRes;
           }
@@ -231,7 +283,7 @@ export function createBankEmailParser(
           reason: 'Empty email body',
         };
       }
-      return parseLinesWithConfig(plainLines, email, config, expectedAccountNo);
+      return parseLinesWithConfig(plainLines, email, config, expectedAccountNo, options);
     },
   };
 }

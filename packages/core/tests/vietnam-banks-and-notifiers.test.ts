@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  extractCleanTransferMemo,
   formatDiscordWebhookPayload,
   formatGoogleSheetsRowPayload,
   formatTelegramMessagePayload,
@@ -144,7 +145,7 @@ describe('Multi-Bank Email Parsers (MB, VCB, Techcombank, Timo, ACB)', () => {
       expect(acb.transaction.txId.startsWith('FTACB')).toBe(true);
     }
 
-    // Outgoing transfer ignored cleanly
+    // Outgoing transfer ignored cleanly by default
     const outgoing = await processIncomingEmail({
       source: 'email_worker',
       from: 'no-reply@mbbank.com.vn',
@@ -157,6 +158,62 @@ describe('Multi-Bank Email Parsers (MB, VCB, Techcombank, Timo, ACB)', () => {
       ].join('\n'),
     });
     expect(outgoing.outcome).toBe('ignored');
+
+    // Outgoing MB & VCB debit emails parsed cleanly when includeOutgoing: true
+    const outgoingMb = await processIncomingEmail(
+      {
+        source: 'email_worker',
+        from: 'no-reply@mbbank.com.vn',
+        authenticationResults: 'mx.cloudflare.net; dkim=pass header.d=mbbank.com.vn',
+        textBody: [
+          'Tài khoản nguồn: 0909111222',
+          'Số tiền: -50,000 VND',
+          'Mã giao dịch: FT99999',
+          'Tên người nhận: PHAM VAN B',
+          'Nội dung: An trua',
+        ].join('\n'),
+      },
+      { expectedAccountNo: '0909111222', includeOutgoing: true }
+    );
+    expect(outgoingMb.outcome).toBe('parsed');
+    if (outgoingMb.outcome === 'parsed') {
+      expect(outgoingMb.transaction.direction).toBe('out');
+      expect(outgoingMb.transaction.amount).toBe(50000);
+      expect(outgoingMb.transaction.senderName).toBe('PHAM VAN B');
+    }
+
+    const outgoingVcb = await processIncomingEmail(
+      {
+        source: 'email_worker',
+        from: 'no-reply@vietcombank.com.vn',
+        authenticationResults: 'mx.cloudflare.net; dkim=pass header.d=vietcombank.com.vn',
+        textBody: [
+          'Tài khoản trích nợ: 0909111222',
+          'Số tiền ghi nợ: 100,000 VND',
+          'Số lệnh giao dịch: VCBOUT01',
+          'Nội dung chuyển tiền: Thanh toan hoa don',
+        ].join('\n'),
+      },
+      { expectedAccountNo: '0909111222', includeOutgoing: true }
+    );
+    expect(outgoingVcb.outcome).toBe('parsed');
+    if (outgoingVcb.outcome === 'parsed') {
+      expect(outgoingVcb.transaction.direction).toBe('out');
+      expect(outgoingVcb.transaction.amount).toBe(100000);
+    }
+  });
+});
+
+describe('NAPAS / IBFT Transfer Memo Cleaner', () => {
+  it('strips noisy MBVCB interbank routing wrappers down to the human memo', () => {
+    expect(
+      extractCleanTransferMemo(
+        'MBVCB.17039842796.6343BFTVG2RMBM7E.TESTTHU.CT tu 1045864832 TRAN MINH TAN toi 0835117727 TRAN MINH TAN tai CAKE'
+      )
+    ).toBe('TESTTHU');
+    expect(
+      extractCleanTransferMemo('DH8899 <script>alert(1)</script>')
+    ).toBe('DH8899 <script>alert(1)</script>');
   });
 });
 
@@ -172,6 +229,16 @@ describe('No-Server Notification Payload Formatters (Telegram, Discord, Google S
 
     const tgTest = formatTelegramMessagePayload({ ...BASE_TX, isTest: true }, '12345');
     expect(tgTest.text).toContain('[TEST]');
+
+    const tgQr = formatTelegramMessagePayload(BASE_TX, '12345', { matchedQr: true });
+    expect(tgQr.text).toContain('✓ QR');
+
+    const tgOut = formatTelegramMessagePayload(
+      { ...BASE_TX, direction: 'out', amount: 50000, content: 'An trua' },
+      '12345'
+    );
+    expect(tgOut.text).toContain('🔴');
+    expect(tgOut.text).toContain('-50.000 đ');
   });
 
   it('formats Discord embed and Google Sheets row payloads cleanly', () => {

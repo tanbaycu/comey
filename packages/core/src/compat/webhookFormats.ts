@@ -1,3 +1,4 @@
+import { extractCleanTransferMemo } from '../parsers/common.js';
 import { timingSafeEqual } from '../security/crypto.js';
 import type { UnifiedTransaction } from '../types.js';
 
@@ -351,28 +352,48 @@ export interface TelegramMessagePayload {
   text: string;
 }
 
+export interface FormatTelegramMessageOptions {
+  /** When true, indicates this incoming transfer matched and auto-cleared an active Telegram /qr image. */
+  matchedQr?: boolean;
+}
+
 /**
- * Format a UnifiedTransaction into a Telegram Bot API `sendMessage` HTML payload.
+ * Format a UnifiedTransaction into an ultra-minimalist Telegram Bot API `sendMessage` HTML payload.
  */
 export function formatTelegramMessagePayload(
   tx: UnifiedTransaction,
-  chatId: string
+  chatId: string,
+  options?: FormatTelegramMessageOptions
 ): TelegramMessagePayload {
+  const isOut = tx.direction === 'out';
   const gateway = escapeTelegramHtml(resolveGatewayName(tx.bankCode));
-  const amountFormatted = `+${VI_NUMBER_FORMAT.format(tx.amount)} đ`;
-  const prefix = tx.isTest ? '🧪 <b>[TEST] Nhận tiền giả lập</b>' : '✅ <b>Nhận tiền chuyển khoản</b>';
-  const lines = [
-    prefix,
-    `🏦 Ngân hàng: <b>${gateway}</b> (<code>${escapeTelegramHtml(tx.accountNumber)}</code>)`,
-    `💰 Số tiền: <b>${amountFormatted}</b>`,
-    `📝 Nội dung: <code>${escapeTelegramHtml(tx.content || '(trống)')}</code>`,
-  ];
+  const icon = isOut ? '🔴' : '🟢';
+  const sign = isOut ? '-' : '+';
+  const amountFormatted = `${sign}${VI_NUMBER_FORMAT.format(tx.amount)} đ`;
+
+  const badges: string[] = [];
+  if (options?.matchedQr && !isOut) {
+    badges.push('✓ QR');
+  }
+  if (tx.isTest) {
+    badges.push('<code>[TEST]</code>');
+  }
+  const badgeSuffix = badges.length > 0 ? `  ${badges.join('  ')}` : '';
+
+  const lines: string[] = [`${icon} <b>${amountFormatted}</b>  ${gateway}${badgeSuffix}`];
+
+  const cleanMemo = extractCleanTransferMemo(tx.content);
+  if (cleanMemo) {
+    lines.push(`<code>${escapeTelegramHtml(cleanMemo.slice(0, 180))}</code>`);
+  }
+
+  const hhmm = formatVnDateTimeString(tx.occurredAt).slice(11, 16);
   if (tx.senderName) {
     const bankSuffix = tx.senderBank ? ` (${escapeTelegramHtml(tx.senderBank)})` : '';
-    lines.push(`👤 Người gửi: ${escapeTelegramHtml(tx.senderName)}${bankSuffix}`);
+    lines.push(`${escapeTelegramHtml(tx.senderName)}${bankSuffix} — ${hhmm}`);
+  } else {
+    lines.push(`#${escapeTelegramHtml(tx.txId)} — ${hhmm}`);
   }
-  lines.push(`🔖 Mã GD: <code>${escapeTelegramHtml(tx.txId)}</code>`);
-  lines.push(`🕒 Lúc: ${formatVnDateTimeString(tx.occurredAt)}`);
 
   return {
     chat_id: chatId,
@@ -406,11 +427,13 @@ export interface DiscordWebhookPayload {
 export function formatDiscordWebhookPayload(
   tx: UnifiedTransaction
 ): DiscordWebhookPayload {
+  const isOut = tx.direction === 'out';
   const gateway = resolveGatewayName(tx.bankCode);
-  const amountFormatted = `+${VI_NUMBER_FORMAT.format(tx.amount)} đ`;
+  const sign = isOut ? '-' : '+';
+  const amountFormatted = `${sign}${VI_NUMBER_FORMAT.format(tx.amount)} đ`;
   const title = tx.isTest
-    ? `🧪 [TEST] +${VI_NUMBER_FORMAT.format(tx.amount)} đ (${gateway})`
-    : `💸 +${VI_NUMBER_FORMAT.format(tx.amount)} đ (${gateway})`;
+    ? `🧪 [TEST] ${amountFormatted} (${gateway})`
+    : `${isOut ? '🔴' : '💸'} ${amountFormatted} (${gateway})`;
 
   const fields: DiscordEmbedField[] = [
     { name: 'Số tiền', value: `**${amountFormatted}**`, inline: true },
@@ -422,7 +445,7 @@ export function formatDiscordWebhookPayload(
 
   if (tx.senderName) {
     fields.push({
-      name: 'Người chuyển',
+      name: isOut ? 'Người nhận' : 'Người chuyển',
       value: tx.senderBank ? `${tx.senderName} (${tx.senderBank})` : tx.senderName,
       inline: true,
     });
@@ -435,8 +458,10 @@ export function formatDiscordWebhookPayload(
         title,
         description: tx.isTest
           ? 'Giao dịch thử nghiệm từ Comey Simulator'
-          : 'Biến động số dư tiền vào đã xác thực DKIM',
-        color: tx.isTest ? 0xd97706 : 0x0d6e4f,
+          : isOut
+            ? 'Biến động số dư tiền ra đã xác thực DKIM'
+            : 'Biến động số dư tiền vào đã xác thực DKIM',
+        color: tx.isTest ? 0xd97706 : isOut ? 0xdc2626 : 0x0d6e4f,
         fields,
         footer: { text: 'Comey Pay Cloud · Zero-Fee Webhook' },
         timestamp: tx.occurredAt,

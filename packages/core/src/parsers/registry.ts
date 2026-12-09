@@ -89,6 +89,8 @@ export interface ProcessEmailOptions {
   expectedAccountNo?: string;
   /** Default true: requires aligned DKIM pass unless source is 'simulator'. */
   strictAuth?: boolean;
+  /** Default false: when true, also parse outgoing debit emails (direction: 'out'). */
+  includeOutgoing?: boolean;
 }
 
 export async function processIncomingEmail(
@@ -138,7 +140,9 @@ export async function processIncomingEmail(
     };
   }
 
-  const parsed = parser.parse(email, options?.expectedAccountNo);
+  const parsed = parser.parse(email, options?.expectedAccountNo, {
+    includeOutgoing: options?.includeOutgoing,
+  });
   if (!parsed.ok) {
     if (parsed.quarantine) {
       return {
@@ -159,11 +163,15 @@ export async function processIncomingEmail(
   }
 
   const tx = parsed.transaction;
+  const txIdKey =
+    tx.direction === 'out'
+      ? `${tx.bankCode.toLowerCase()}_out_${tx.txId.toUpperCase()}`
+      : `${tx.bankCode.toLowerCase()}_${tx.txId.toUpperCase()}`;
   return {
     outcome: 'parsed',
     transaction: {
       ...tx,
-      id: `${tx.bankCode.toLowerCase()}_${tx.txId.toUpperCase()}`,
+      id: txIdKey,
       source: email.source,
       rawHash,
       auth,

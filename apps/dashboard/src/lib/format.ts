@@ -33,6 +33,42 @@ export function formatRelativeExpiry(iso?: string | null, nowMs = Date.now()): s
   return `Còn ${Math.max(1, mins)} phút`;
 }
 
+export function cleanTransferMemo(rawContent?: string | null): string {
+  const original = String(rawContent || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!original) return '';
+
+  let cleaned = original;
+  const mbvcbWithCt =
+    /^(?:MBVCB|VCB|IBFT)[.\s]+\d+[.\s]+[A-Za-z0-9_-]+\.(.+?)\.CT\s+tu\s+\S+[\s\S]*$/i.exec(
+      cleaned
+    );
+  if (mbvcbWithCt?.[1]) {
+    cleaned = mbvcbWithCt[1].trim();
+  } else {
+    const mbvcbSimple = /^MBVCB\.\d+\.[A-Za-z0-9_-]+\.(.+)$/i.exec(cleaned);
+    if (mbvcbSimple?.[1]) {
+      cleaned = mbvcbSimple[1].trim();
+    } else {
+      cleaned = cleaned
+        .replace(/\.?\s*\bCT\s+tu\s+[0-9A-Za-z*]{5,}\s+.+?\s+toi\s+[0-9A-Za-z*]{5,}[\s\S]*$/i, '')
+        .trim();
+    }
+  }
+
+  const prefixStripped = cleaned.replace(/^(?:IBFT|NAPAS247|QR\s*-)\s+/i, '').trim();
+  if (prefixStripped) {
+    cleaned = prefixStripped;
+  }
+
+  cleaned = cleaned
+    .replace(/^[\s.;:-]+|[\s.;:-]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || original;
+}
+
 export async function copyToClipboard(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {

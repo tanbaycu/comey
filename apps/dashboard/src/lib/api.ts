@@ -217,6 +217,7 @@ export const api = {
     transfer: (payload: {
       bankAccountId: string;
       amount: number;
+      direction?: 'in' | 'out';
       content: string;
       senderName?: string;
       senderBank?: string;

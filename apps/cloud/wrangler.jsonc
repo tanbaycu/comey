@@ -36,6 +36,6 @@
   "vars": {
     "INBOUND_EMAIL_DOMAIN": "in.comey.workers.dev",
     "PUBLIC_BASE_URL": "https://comey-cloud.comey-tanbaycu.workers.dev",
-    "ALLOW_PUBLIC_SIGNUP": "true"
+    "ALLOW_PUBLIC_SIGNUP": "false"
   }
 }

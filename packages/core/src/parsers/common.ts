@@ -9,6 +9,9 @@ const STRICT_UNSIGNED_OR_SIGNED_VND_RE =
 const OUTGOING_AMOUNT_RE =
   /^(?:-|ghi\s+n[ơợ]|gi[ảa]m|tr[ừu]\b)/i;
 
+const STRICT_OUTGOING_VND_RE =
+  /^(?:-\s*|(?:ghi\s+n[ơợ]|gi[ảa]m|tr[ừu]\b)\s*[:：]?\s*-?\s*)(?:(\d{1,3}(?:\.\d{3})+)(?:,00)?|(\d{1,3}(?:,\d{3})+)(?:\.00)?|(\d+)(?:[.,]00)?)(?:\s*(?:đ|₫|vnd)(?=$|[\s(,;.])|(?=$|[\s(]))/i;
+
 const ACCOUNT_TOKEN_RE =
   /(?<![A-Za-z0-9])([0-9*xX](?:[0-9*xX]|[\s-](?=[0-9*xX]))*)(?![A-Za-z0-9])/g;
 
@@ -46,6 +49,74 @@ export function parseStrictIncomingVndAmount(
     return null;
   }
   return parsed;
+}
+
+/**
+ * Strictly parse an outgoing VND amount string (e.g. "-50.000 đ", "Ghi nợ 120,000 VND")
+ * and return its positive integer VND magnitude.
+ */
+export function parseStrictOutgoingVndAmount(amountRaw: string): number | null {
+  const trimmed = String(amountRaw || '').trim();
+  if (!trimmed || !isOutgoingAmountText(trimmed)) {
+    return null;
+  }
+
+  const match = STRICT_OUTGOING_VND_RE.exec(trimmed);
+  if (!match) return null;
+
+  const numGroup = match[1] ?? match[2] ?? match[3];
+  if (!numGroup) return null;
+
+  const digits = numGroup.replace(/[.,]/g, '');
+  if (!digits || digits.length > 15) return null;
+
+  const parsed = Number(digits);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > MAX_VND_AMOUNT) {
+    return null;
+  }
+  return parsed;
+}
+
+/**
+ * Strip noisy Vietnamese NAPAS / IBFT / MBVCB interbank transfer wrappers
+ * (e.g. "MBVCB.17039842796.6343BFTVG2RMBM7E.TESTTHU.CT tu 1045... toi 0835... tai CAKE")
+ * down to the clean human transfer memo ("TESTTHU"), while preserving normal memos verbatim.
+ */
+export function extractCleanTransferMemo(rawContent: string): string {
+  const original = String(rawContent || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!original) return '';
+
+  let cleaned = original;
+
+  const mbvcbWithCt =
+    /^(?:MBVCB|VCB|IBFT)[.\s]+\d+[.\s]+[A-Za-z0-9_-]+\.(.+?)\.CT\s+tu\s+\S+[\s\S]*$/i.exec(
+      cleaned
+    );
+  if (mbvcbWithCt?.[1]) {
+    cleaned = mbvcbWithCt[1].trim();
+  } else {
+    const mbvcbSimple = /^MBVCB\.\d+\.[A-Za-z0-9_-]+\.(.+)$/i.exec(cleaned);
+    if (mbvcbSimple?.[1]) {
+      cleaned = mbvcbSimple[1].trim();
+    } else {
+      cleaned = cleaned
+        .replace(/\.?\s*\bCT\s+tu\s+[0-9A-Za-z*]{5,}\s+.+?\s+toi\s+[0-9A-Za-z*]{5,}[\s\S]*$/i, '')
+        .trim();
+    }
+  }
+
+  const prefixStripped = cleaned.replace(/^(?:IBFT|NAPAS247|QR\s*-)\s+/i, '').trim();
+  if (prefixStripped) {
+    cleaned = prefixStripped;
+  }
+
+  cleaned = cleaned
+    .replace(/^[\s.;:-]+|[\s.;:-]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || original;
 }
 
 export function extractAccountToken(receiverRaw: string): string {

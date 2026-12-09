@@ -9,7 +9,7 @@ import { IdentityAvatar } from '../components/IdentityAvatar';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { SheetDrawer } from '../components/SheetDrawer';
 import { api, ApiError } from '../lib/api';
-import { formatDateTime, formatVnd } from '../lib/format';
+import { cleanTransferMemo, formatDateTime, formatVnd } from '../lib/format';
 import type { BankAccount, SimulationResponse, TransactionItem } from '../lib/types';
 
 export function TransactionsSimulatorPage({
@@ -31,6 +31,7 @@ export function TransactionsSimulatorPage({
   const [selectedTx, setSelectedTx] = useState<TransactionItem | null>(null);
 
   const [bankAccountId, setBankAccountId] = useState(accounts[0]?.id || '');
+  const [simDirection, setSimDirection] = useState<'in' | 'out'>('in');
   const [amount, setAmount] = useState(80000);
   const [content, setContent] = useState('SHOP100200');
   const [senderName, setSenderName] = useState('NGUYEN VAN TEST');
@@ -39,6 +40,7 @@ export function TransactionsSimulatorPage({
 
   const [searchCode, setSearchCode] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'live' | 'test'>('all');
+  const [directionFilter, setDirectionFilter] = useState<'all' | 'in' | 'out'>('all');
   const [autoRefresh, setAutoRefresh] = useState(false);
 
   useEffect(() => {
@@ -69,6 +71,7 @@ export function TransactionsSimulatorPage({
       const res = await api.simulator.transfer({
         bankAccountId: selectedAccId,
         amount,
+        direction: simDirection,
         content,
         senderName,
       });
@@ -85,6 +88,8 @@ export function TransactionsSimulatorPage({
   const filteredTx = transactions.filter((tx) => {
     if (sourceFilter === 'live' && tx.isTest) return false;
     if (sourceFilter === 'test' && !tx.isTest) return false;
+    if (directionFilter === 'in' && tx.direction !== 'in') return false;
+    if (directionFilter === 'out' && tx.direction !== 'out') return false;
     if (searchCode.trim()) {
       const q = searchCode.trim().toLowerCase();
       return (
@@ -105,7 +110,8 @@ export function TransactionsSimulatorPage({
             Sổ giao dịch
           </h2>
           <p className="text-[13px] text-[#71717A] mt-0.5">
-            Theo dõi biến động tiền vào đã xác thực DKIM và kiểm tra toàn trình qua trình mô phỏng.
+            Theo dõi biến động tiền vào và tiền ra đã xác thực DKIM, đồng thời kiểm thử qua trình mô
+            phỏng.
           </p>
         </div>
 
@@ -153,6 +159,26 @@ export function TransactionsSimulatorPage({
                 value: 'test',
                 label: 'Mô phỏng',
                 count: transactions.filter((t) => t.isTest).length,
+              },
+            ]}
+          />
+
+          <SegmentedControl
+            size="sm"
+            value={directionFilter}
+            onChange={setDirectionFilter}
+            ariaLabel="Lọc chiều dòng tiền"
+            options={[
+              { value: 'all', label: 'Vào & Ra' },
+              {
+                value: 'in',
+                label: 'Tiền vào',
+                count: transactions.filter((t) => t.direction === 'in').length,
+              },
+              {
+                value: 'out',
+                label: 'Tiền ra',
+                count: transactions.filter((t) => t.direction === 'out').length,
               },
             ]}
           />
@@ -204,41 +230,50 @@ export function TransactionsSimulatorPage({
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/[0.06]">
-                {filteredTx.map((tx) => (
-                  <tr
-                    key={tx.id}
-                    onClick={() => setSelectedTx(tx)}
-                    className="hover:bg-[#FAFAFA] transition-colors duration-100 cursor-pointer"
-                  >
-                    <td className="px-4 py-3">
-                      <BankEmblem code={tx.bankCode} size="sm" />
-                    </td>
-                    <td className="px-4 py-3 font-mono-num text-[12.5px] text-[#52525B]">
-                      {tx.bankTxId}
-                    </td>
-                    <td className="px-4 py-3 font-mono-num font-semibold text-[#047857] whitespace-nowrap">
-                      +{formatVnd(tx.amount)}
-                    </td>
-                    <td className="px-4 py-3 font-mono-num text-[12.5px] max-w-xs text-[#09090B]">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <IdentityAvatar seed={tx.content || tx.bankTxId} size="xs" />
-                        <span className="truncate">{tx.content}</span>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 font-mono-num font-medium text-[#09090B]">
-                      {tx.matchedOrderCode || '—'}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-1.5">
-                        <Badge tone={statusTone(tx.authStatus)}>{tx.authStatus}</Badge>
-                        {tx.isTest && <Badge tone="blue">Sandbox</Badge>}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-right text-[12.5px] text-[#71717A] whitespace-nowrap">
-                      {formatDateTime(tx.occurredAt)}
-                    </td>
-                  </tr>
-                ))}
+                {filteredTx.map((tx) => {
+                  const isOut = tx.direction === 'out';
+                  const cleanMemo = cleanTransferMemo(tx.content) || tx.content;
+                  return (
+                    <tr
+                      key={tx.id}
+                      onClick={() => setSelectedTx(tx)}
+                      className="hover:bg-[#FAFAFA] transition-colors duration-100 cursor-pointer"
+                    >
+                      <td className="px-4 py-3">
+                        <BankEmblem code={tx.bankCode} size="sm" />
+                      </td>
+                      <td className="px-4 py-3 font-mono-num text-[12.5px] text-[#52525B]">
+                        {tx.bankTxId}
+                      </td>
+                      <td
+                        className={`px-4 py-3 font-mono-num font-semibold whitespace-nowrap ${
+                          isOut ? 'text-[#DC2626]' : 'text-[#047857]'
+                        }`}
+                      >
+                        {isOut ? '-' : '+'}
+                        {formatVnd(tx.amount)}
+                      </td>
+                      <td className="px-4 py-3 font-mono-num text-[12.5px] max-w-xs text-[#09090B]">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <IdentityAvatar seed={cleanMemo || tx.bankTxId} size="xs" />
+                          <span className="truncate">{cleanMemo}</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 font-mono-num font-medium text-[#09090B]">
+                        {tx.matchedOrderCode || '—'}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-1.5">
+                          <Badge tone={statusTone(tx.authStatus)}>{tx.authStatus}</Badge>
+                          {tx.isTest && <Badge tone="blue">Sandbox</Badge>}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-right text-[12.5px] text-[#71717A] whitespace-nowrap">
+                        {formatDateTime(tx.occurredAt)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -254,11 +289,28 @@ export function TransactionsSimulatorPage({
       >
         {selectedTx && (
           <div className="space-y-5">
-            <div className="rounded-[10px] bg-[#ECFDF5]/60 border border-[#A7F3D0] p-4 flex items-center justify-between gap-3">
+            <div
+              className={`rounded-[10px] p-4 flex items-center justify-between gap-3 border ${
+                selectedTx.direction === 'out'
+                  ? 'bg-rose-50/70 border-rose-200'
+                  : 'bg-[#ECFDF5]/60 border-[#A7F3D0]'
+              }`}
+            >
               <div className="space-y-1">
-                <div className="text-[12px] font-medium text-[#047857]">Số tiền nhận</div>
-                <div className="font-mono-num text-[26px] font-semibold tracking-[-0.02em] text-[#047857]">
-                  +{formatVnd(selectedTx.amount)}
+                <div
+                  className={`text-[12px] font-medium ${
+                    selectedTx.direction === 'out' ? 'text-[#DC2626]' : 'text-[#047857]'
+                  }`}
+                >
+                  {selectedTx.direction === 'out' ? 'Số tiền chi' : 'Số tiền nhận'}
+                </div>
+                <div
+                  className={`font-mono-num text-[26px] font-semibold tracking-[-0.02em] ${
+                    selectedTx.direction === 'out' ? 'text-[#DC2626]' : 'text-[#047857]'
+                  }`}
+                >
+                  {selectedTx.direction === 'out' ? '-' : '+'}
+                  {formatVnd(selectedTx.amount)}
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -338,8 +390,22 @@ export function TransactionsSimulatorPage({
       >
         <form id="sim-run-form" onSubmit={handleSimulate} className="space-y-4">
           <div>
+            <span className="block text-[12.5px] font-medium mb-1.5">Loại biến động</span>
+            <SegmentedControl
+              value={simDirection}
+              onChange={setSimDirection}
+              ariaLabel="Chọn chiều giao dịch mô phỏng"
+              fullWidth
+              options={[
+                { value: 'in', label: 'Tiền vào (+)' },
+                { value: 'out', label: 'Tiền ra (-)' },
+              ]}
+            />
+          </div>
+
+          <div>
             <label htmlFor="sim-bank-account" className="block text-[12.5px] font-medium mb-1.5">
-              Tài khoản nhận
+              {simDirection === 'out' ? 'Tài khoản nguồn' : 'Tài khoản nhận'}
             </label>
             <select
               id="sim-bank-account"
@@ -403,7 +469,7 @@ export function TransactionsSimulatorPage({
 
           <div>
             <label htmlFor="sim-sender-name" className="block text-[12.5px] font-medium mb-1.5">
-              Tên người gửi
+              {simDirection === 'out' ? 'Tên người nhận' : 'Tên người gửi'}
             </label>
             <input
               id="sim-sender-name"

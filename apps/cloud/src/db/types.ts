@@ -189,9 +189,26 @@ export interface TelegramBotRow {
   default_bank_account_id: string | null;
   notify_incoming: number;
   enabled: number;
+  commands_synced?: number;
   last_webhook_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface TelegramQrMessageRow {
+  id: string;
+  workspace_id: string;
+  bot_id: string;
+  bank_account_id: string;
+  chat_id: string;
+  message_id: number;
+  expected_amount: number;
+  transfer_note: string;
+  status: 'pending' | 'paid' | 'deleted' | 'expired';
+  matched_tx_id: string | null;
+  expires_at: string;
+  created_at: string;
+  paid_at: string | null;
 }
 
 export interface CloudPaymentSession extends PaymentSession {

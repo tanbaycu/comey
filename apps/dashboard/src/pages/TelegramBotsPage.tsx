@@ -31,12 +31,12 @@ const BOT_COMMANDS: Array<{ cmd: string; example: string; desc: string }> = [
   {
     cmd: '/stats',
     example: '/stats',
-    desc: 'Xem nhanh doanh thu hôm nay (GMT+7), 7 ngày qua, tổng lũy kế và số phiên QR.',
+    desc: 'Xem nhanh Thu, Chi và số dư ròng hôm nay (GMT+7), 7 ngày qua cùng QR đang chờ.',
   },
   {
     cmd: '/recent',
     example: '/recent',
-    desc: 'Liệt kê 5 giao dịch tiền vào gần nhất kèm nội dung chuyển khoản và thời gian.',
+    desc: 'Liệt kê 6 biến động tiền vào và tiền ra gần nhất (đã lọc gọn chuỗi NAPAS).',
   },
   {
     cmd: '/check',
@@ -46,7 +46,7 @@ const BOT_COMMANDS: Array<{ cmd: string; example: string; desc: string }> = [
   {
     cmd: '/qr',
     example: '/qr 80k DON102',
-    desc: 'Sinh ảnh VietQR động gửi thẳng vào khung chat (hỗ trợ 80k, 150000, 1.5m, 2tr).',
+    desc: 'Sinh ảnh VietQR gửi vào chat (kèm nút xóa nhanh và tự động xóa ảnh khi tiền về).',
   },
   {
     cmd: '/banks',
@@ -688,10 +688,10 @@ export function TelegramBotsPage({
             />
             <span>
               <span className="font-semibold text-[#09090B] block mb-0.5">
-                Tự động báo tiền về qua Telegram
+                Tự động báo biến động Tiền vào &amp; Tiền ra + Tự xóa ảnh QR
               </span>
-              Mỗi khi có biến động tiền vào (thật hoặc mô phỏng), Bot sẽ tự gửi thông báo kèm số
-              tiền &amp; nội dung tới các Chat ID được phép.
+              Mỗi khi có email tiền vào hoặc tiền ra, Bot tự báo ngắn gọn tới các Chat ID được phép
+              và tự động xóa ảnh VietQR trong chat khi khớp tiền về.
             </span>
           </label>
 
@@ -800,9 +800,10 @@ export function TelegramBotsPage({
             />
             <span>
               <span className="font-semibold text-[#09090B] block mb-0.5">
-                Tự động báo tiền về qua Telegram
+                Tự động báo biến động Tiền vào &amp; Tiền ra + Tự xóa ảnh QR
               </span>
-              Tự động gửi tin nhắn đối soát tới các Chat ID trên ngay khi có tiền vào.
+              Tự động báo cả tiền vào lẫn tiền ra tới các Chat ID trên và tự xóa ảnh VietQR sau khi
+              nhận đủ tiền.
             </span>
           </label>
 

@@ -32,6 +32,7 @@ export function createApp(options?: CreateAppOptions): Hono<AppContextEnv> {
     c.json({
       ok: true,
       service: 'comey-cloud',
+      allowPublicSignup: (c.env.ALLOW_PUBLIC_SIGNUP || '').trim().toLowerCase() === 'true',
       timestamp: new Date().toISOString(),
     })
   );

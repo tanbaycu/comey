@@ -10,6 +10,7 @@ import {
   matchesOrderCode,
   processIncomingEmail,
   randomHex,
+  sanitizeTransferNote,
   type EmailAuthResult,
   type GmailForwardingConfirmation,
   type RawEmailInput,
@@ -22,6 +23,7 @@ import {
   type PaymentSessionRow,
   type RoutingRuleRow,
   type TelegramBotRow,
+  type TelegramQrMessageRow,
 } from '../db/types.js';
 import type { Env } from '../env.js';
 import {
@@ -100,6 +102,7 @@ export async function ingestRawEmailForAccount(
   const processed = await processIncomingEmail(rawEmail, {
     expectedAccountNo: account.account_number,
     strictAuth: account.strict_auth === 1,
+    includeOutgoing: true,
   });
 
   if (processed.outcome === 'forwarding_confirmation') {
@@ -225,6 +228,8 @@ export async function ingestRawEmailForAccount(
     throw err;
   }
 
+  const isIncoming = tx.direction === 'in';
+
   // Layer 1 & Layer 2 parallel fetch (PERF-M3 & HIGH-5 & CRIT-3)
   const lookbackIso = new Date(nowMs - 48 * 3600 * 1000).toISOString();
   const sessionIsolationClause = tx.isTest
@@ -234,14 +239,16 @@ export async function ingestRawEmailForAccount(
     : ' AND is_test = 0';
 
   const [activeSessions, ruleRows] = await Promise.all([
-    env.DB.prepare(
-      `SELECT * FROM payment_sessions
-       WHERE bank_account_id = ? AND status IN ('pending', 'underpaid') AND created_at >= ?${sessionIsolationClause}
-       ORDER BY created_at DESC
-       LIMIT 100`
-    )
-      .bind(account.id, lookbackIso)
-      .all<PaymentSessionRow>(),
+    isIncoming
+      ? env.DB.prepare(
+          `SELECT * FROM payment_sessions
+           WHERE bank_account_id = ? AND status IN ('pending', 'underpaid') AND created_at >= ?${sessionIsolationClause}
+           ORDER BY created_at DESC
+           LIMIT 100`
+        )
+          .bind(account.id, lookbackIso)
+          .all<PaymentSessionRow>()
+      : Promise.resolve({ results: [] as PaymentSessionRow[] }),
     env.DB.prepare(
       `SELECT * FROM routing_rules
        WHERE bank_account_id = ? AND enabled = 1
@@ -252,29 +259,31 @@ export async function ingestRawEmailForAccount(
   ]);
 
   let matchedSessionRow: PaymentSessionRow | null = null;
-  for (const row of activeSessions.results) {
-    if (matchesOrderCode(tx.content, row.order_code)) {
-      matchedSessionRow = row;
-      break;
-    }
-  }
-
-  // Targeted fallback check for recently expired/cancelled sessions only when no active session matched
-  // so late_payment detection continues to work cleanly without scanning all historical sessions.
-  if (!matchedSessionRow) {
-    const closedSessions = await env.DB.prepare(
-      `SELECT * FROM payment_sessions
-       WHERE bank_account_id = ? AND status IN ('expired', 'cancelled') AND created_at >= ?${sessionIsolationClause}
-       ORDER BY created_at DESC
-       LIMIT 50`
-    )
-      .bind(account.id, lookbackIso)
-      .all<PaymentSessionRow>();
-
-    for (const row of closedSessions.results) {
+  if (isIncoming) {
+    for (const row of activeSessions.results) {
       if (matchesOrderCode(tx.content, row.order_code)) {
         matchedSessionRow = row;
         break;
+      }
+    }
+
+    // Targeted fallback check for recently expired/cancelled sessions only when no active session matched
+    // so late_payment detection continues to work cleanly without scanning all historical sessions.
+    if (!matchedSessionRow) {
+      const closedSessions = await env.DB.prepare(
+        `SELECT * FROM payment_sessions
+         WHERE bank_account_id = ? AND status IN ('expired', 'cancelled') AND created_at >= ?${sessionIsolationClause}
+         ORDER BY created_at DESC
+         LIMIT 50`
+      )
+        .bind(account.id, lookbackIso)
+        .all<PaymentSessionRow>();
+
+      for (const row of closedSessions.results) {
+        if (matchesOrderCode(tx.content, row.order_code)) {
+          matchedSessionRow = row;
+          break;
+        }
       }
     }
   }
@@ -385,6 +394,11 @@ export async function ingestRawEmailForAccount(
       continue;
     }
 
+    // PayOS format represents incoming payment-link completions only
+    if (!isIncoming && payloadFormat === 'payos') {
+      continue;
+    }
+
     // CRIT-3: Simulated transfers do NOT fire external SePay/PayOS webhooks unless explicitly opted-in
     if (
       tx.isTest &&
@@ -450,8 +464,101 @@ export async function ingestRawEmailForAccount(
     deliveries.push(dlv);
   }
 
-  // Dispatch automatic incoming payment alerts to enabled workspace Telegram Bots
-  if (!options?.sandboxWebhooksOnly && tx.direction === 'in') {
+  // Auto-delete matched Telegram /qr photo messages as soon as incoming payment arrives
+  const paidQrChatIds = new Set<string>();
+  if (!options?.sandboxWebhooksOnly && isIncoming) {
+    type PendingQrWithToken = TelegramQrMessageRow & { bot_token_enc: string };
+    const pendingQrRows = await env.DB.prepare(
+      `SELECT q.*, b.bot_token_enc
+       FROM telegram_qr_messages q
+       JOIN telegram_bots b ON b.id = q.bot_id
+       WHERE q.bank_account_id = ?
+         AND q.status = 'pending'
+         AND q.expires_at > ?
+       ORDER BY q.created_at DESC
+       LIMIT 25`
+    )
+      .bind(account.id, nowIso)
+      .all<PendingQrWithToken>()
+      .catch(() => ({ results: [] as PendingQrWithToken[] }));
+
+    if (pendingQrRows.results.length > 0) {
+      const compactContent = sanitizeTransferNote(tx.content, 200)
+        .replace(/\s+/g, '')
+        .toUpperCase();
+
+      const matchedByNote = pendingQrRows.results.filter((row) => {
+        if (tx.amount < row.expected_amount) return false;
+        if (matchesOrderCode(tx.content, row.transfer_note)) return true;
+        const compactNote = row.transfer_note.replace(/\s+/g, '').toUpperCase();
+        return compactNote.length >= 4 && compactContent.includes(compactNote);
+      });
+
+      let qrTargets = matchedByNote;
+      if (qrTargets.length === 0) {
+        const recentExact = pendingQrRows.results.find((row) => {
+          if (row.expected_amount !== tx.amount) return false;
+          const createdMs = Date.parse(row.created_at);
+          return Number.isFinite(createdMs) && nowMs - createdMs <= 30 * 60 * 1000;
+        });
+        if (recentExact) {
+          qrTargets = [recentExact];
+        }
+      }
+
+      const tgFetch = options?.fetchImpl ?? globalThis.fetch;
+      const deleteJobs: Array<Promise<unknown>> = [];
+
+      for (const qrRow of qrTargets) {
+        const upd = await env.DB.prepare(
+          `UPDATE telegram_qr_messages
+           SET status = 'paid', matched_tx_id = ?, paid_at = ?
+           WHERE id = ? AND status = 'pending'`
+        )
+          .bind(txRecordId, nowIso, qrRow.id)
+          .run()
+          .catch(() => null);
+
+        if ((upd?.meta?.changes ?? 0) > 0) {
+          paidQrChatIds.add(qrRow.chat_id);
+          const deleteTask = (async () => {
+            try {
+              const botToken = await decryptSecret(
+                qrRow.bot_token_enc,
+                env.MASTER_ENCRYPTION_KEY
+              );
+              await tgFetch(`https://api.telegram.org/bot${botToken}/deleteMessage`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'User-Agent': 'Comey-Telegram-Bot/1.0',
+                },
+                body: JSON.stringify({
+                  chat_id: qrRow.chat_id,
+                  message_id: qrRow.message_id,
+                }),
+              });
+            } catch {
+              // Best-effort deletion if message was already deleted by user
+            }
+          })();
+          deleteJobs.push(deleteTask);
+        }
+      }
+
+      if (deleteJobs.length > 0) {
+        const allDeletes = Promise.all(deleteJobs);
+        if (options?.syncWebhooks || !ctx) {
+          await allDeletes;
+        } else {
+          ctx.waitUntil(allDeletes);
+        }
+      }
+    }
+  }
+
+  // Dispatch automatic incoming & outgoing payment alerts to enabled workspace Telegram Bots
+  if (!options?.sandboxWebhooksOnly) {
     const botRows = await env.DB.prepare(
       `SELECT * FROM telegram_bots
        WHERE workspace_id = ?
@@ -476,7 +583,9 @@ export async function ingestRawEmailForAccount(
         scheduledKeys.add(dedupeKey);
 
         const preformattedPayloadJson = JSON.stringify(
-          formatTelegramMessagePayload(storedTx, chatId)
+          formatTelegramMessagePayload(storedTx, chatId, {
+            matchedQr: paidQrChatIds.has(chatId),
+          })
         );
         const dlv = await createAndScheduleDelivery(
           env,

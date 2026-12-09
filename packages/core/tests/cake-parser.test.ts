@@ -108,6 +108,21 @@ describe('Cake Email Parser & MIME Pipeline', () => {
     expect(mismatch.outcome).toBe('ignored');
   });
 
+  it('parses Cake outgoing transfers as direction: out when includeOutgoing is enabled', async () => {
+    const res = await processIncomingEmail(CAKE_OUTGOING_EMAIL, {
+      expectedAccountNo: '0835117727',
+      includeOutgoing: true,
+    });
+    expect(res.outcome).toBe('parsed');
+    if (res.outcome !== 'parsed') return;
+    expect(res.transaction.direction).toBe('out');
+    expect(res.transaction.amount).toBe(50000);
+    expect(res.transaction.accountNumber).toBe('0835117727');
+    expect(res.transaction.txId).toBe('FT0000001111');
+    expect(res.transaction.id).toBe('cake_out_FT0000001111');
+    expect(res.transaction.content).toBe('Chuyen tien ra');
+  });
+
   it('detects Gmail auto-forwarding confirmation emails', async () => {
     const res = await processIncomingEmail(GMAIL_FORWARDING_CONFIRMATION_EMAIL);
     expect(res.outcome).toBe('forwarding_confirmation');

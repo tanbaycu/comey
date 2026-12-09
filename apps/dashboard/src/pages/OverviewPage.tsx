@@ -22,7 +22,7 @@ import { BankEmblem, BankLogo } from '../components/BankEmblem';
 import { BrandIcon, ChannelBadgeIcon } from '../components/BrandIcon';
 import type { QuickActionId } from '../components/CommandPalette';
 import { IdentityAvatar } from '../components/IdentityAvatar';
-import { formatDateTime, formatVnd } from '../lib/format';
+import { cleanTransferMemo, formatDateTime, formatVnd } from '../lib/format';
 import type {
   ApiKeyItem,
   BankAccount,
@@ -760,38 +760,47 @@ export function OverviewPage({
             </div>
           ) : (
             <div className="divide-y divide-black/[0.06]">
-              {transactions.slice(0, 5).map((tx) => (
-                <button
-                  key={tx.id}
-                  type="button"
-                  onClick={() => onNavigate('transactions')}
-                  className="w-full px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FAFAFA] transition-colors duration-150 cursor-pointer min-w-0"
-                >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <IdentityAvatar seed={tx.content || tx.bankTxId} size="xs" />
-                    <BankEmblem code={tx.bankCode} size="sm" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-mono-num text-[12.5px] font-medium text-[#09090B] truncate">
-                          {tx.content || tx.bankTxId}
-                        </span>
-                        {tx.isTest && <Badge tone="blue">Sandbox</Badge>}
+              {transactions.slice(0, 5).map((tx) => {
+                const isOut = tx.direction === 'out';
+                const displayMemo = cleanTransferMemo(tx.content) || tx.bankTxId;
+                return (
+                  <button
+                    key={tx.id}
+                    type="button"
+                    onClick={() => onNavigate('transactions')}
+                    className="w-full px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#FAFAFA] transition-colors duration-150 cursor-pointer min-w-0"
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <IdentityAvatar seed={displayMemo} size="xs" />
+                      <BankEmblem code={tx.bankCode} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-mono-num text-[12.5px] font-medium text-[#09090B] truncate">
+                            {displayMemo}
+                          </span>
+                          {tx.isTest && <Badge tone="blue">Sandbox</Badge>}
+                        </div>
+                        <div className="text-[11.5px] text-[#71717A] mt-0.5 truncate font-mono-num">
+                          {tx.bankTxId}
+                        </div>
                       </div>
-                      <div className="text-[11.5px] text-[#71717A] mt-0.5 truncate font-mono-num">
-                        {tx.bankTxId}
+                    </div>
+                    <div className="text-right shrink-0 space-y-0.5">
+                      <div
+                        className={`font-mono-num text-[13px] font-semibold whitespace-nowrap ${
+                          isOut ? 'text-[#DC2626]' : 'text-[#047857]'
+                        }`}
+                      >
+                        {isOut ? '-' : '+'}
+                        {formatVnd(tx.amount)}
+                      </div>
+                      <div className="text-[11px] text-[#71717A]">
+                        {formatDateTime(tx.occurredAt)}
                       </div>
                     </div>
-                  </div>
-                  <div className="text-right shrink-0 space-y-0.5">
-                    <div className="font-mono-num text-[13px] font-semibold text-[#047857] whitespace-nowrap">
-                      +{formatVnd(tx.amount)}
-                    </div>
-                    <div className="text-[11px] text-[#71717A]">
-                      {formatDateTime(tx.occurredAt)}
-                    </div>
-                  </div>
-                </button>
-              ))}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
