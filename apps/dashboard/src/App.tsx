@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Rocket,
   Search,
+  Send,
   ShieldAlert,
   Volume2,
   Webhook,
@@ -38,6 +39,7 @@ import type {
   RoutingRule,
   SecuritySummary,
   SoundboxItem,
+  TelegramBotItem,
   TransactionItem,
   UserInfo,
   WebhookDeliveryItem,
@@ -68,6 +70,9 @@ const SessionsPage = lazy(() =>
 const SoundboxPage = lazy(() =>
   import('./pages/SoundboxPage').then((m) => ({ default: m.SoundboxPage }))
 );
+const TelegramBotsPage = lazy(() =>
+  import('./pages/TelegramBotsPage').then((m) => ({ default: m.TelegramBotsPage }))
+);
 const QuarantinePage = lazy(() =>
   import('./pages/QuarantinePage').then((m) => ({ default: m.QuarantinePage }))
 );
@@ -84,6 +89,7 @@ type TabId =
   | 'sessions'
   | 'accounts'
   | 'routing'
+  | 'telegram'
   | 'soundboxes'
   | 'quarantine'
   | 'security'
@@ -95,6 +101,7 @@ const PATH_TO_TAB: Record<string, TabId> = {
   '/sessions': 'sessions',
   '/accounts': 'accounts',
   '/routing': 'routing',
+  '/telegram': 'telegram',
   '/soundboxes': 'soundboxes',
   '/quarantine': 'quarantine',
   '/security': 'security',
@@ -107,6 +114,7 @@ const TAB_TO_PATH: Record<TabId, string> = {
   sessions: '/sessions',
   accounts: '/accounts',
   routing: '/routing',
+  telegram: '/telegram',
   soundboxes: '/soundboxes',
   quarantine: '/quarantine',
   security: '/security',
@@ -139,6 +147,7 @@ export function App() {
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
   const [sessions, setSessions] = useState<PaymentSessionItem[]>([]);
   const [soundboxes, setSoundboxes] = useState<SoundboxItem[]>([]);
+  const [telegramBots, setTelegramBots] = useState<TelegramBotItem[]>([]);
   const [deliveries, setDeliveries] = useState<WebhookDeliveryItem[]>([]);
   const [quarantine, setQuarantine] = useState<QuarantineItem[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
@@ -168,6 +177,7 @@ export function App() {
     setTransactions([]);
     setSessions([]);
     setSoundboxes([]);
+    setTelegramBots([]);
     setDeliveries([]);
     setQuarantine([]);
     setApiKeys([]);
@@ -205,6 +215,11 @@ export function App() {
   const reloadSoundboxes = useCallback(async () => {
     const res = await api.soundboxes.list();
     setSoundboxes(res.soundboxes);
+  }, []);
+
+  const reloadTelegramBots = useCallback(async () => {
+    const res = await api.telegramBots.list();
+    setTelegramBots(res.bots);
   }, []);
 
   const reloadQuarantine = useCallback(async () => {
@@ -260,6 +275,7 @@ export function App() {
         txRes,
         sessRes,
         sbxRes,
+        tgRes,
         dlvRes,
         qRes,
         keysRes,
@@ -272,6 +288,7 @@ export function App() {
         api.transactions.list(),
         api.sessions.list(),
         api.soundboxes.list(),
+        api.telegramBots.list(),
         api.deliveries.list(),
         api.quarantine.list('quarantined'),
         api.apiKeys.list(),
@@ -287,6 +304,7 @@ export function App() {
       setTransactions(txRes.transactions);
       setSessions(sessRes.sessions);
       setSoundboxes(sbxRes.soundboxes);
+      setTelegramBots(tgRes.bots);
       setDeliveries(dlvRes.deliveries);
       setQuarantine(qRes.quarantine);
       setApiKeys(keysRes.apiKeys);
@@ -354,9 +372,11 @@ export function App() {
         void reloadQuarantine().catch(() => {});
       } else if (valid === 'soundboxes') {
         void reloadSoundboxes().catch(() => {});
+      } else if (valid === 'telegram') {
+        void reloadTelegramBots().catch(() => {});
       }
     },
-    [reloadQuarantine, reloadSecurity, reloadSoundboxes]
+    [reloadQuarantine, reloadSecurity, reloadSoundboxes, reloadTelegramBots]
   );
 
   const handleQuickAction = useCallback(
@@ -369,6 +389,7 @@ export function App() {
       setIntent({ action, seq });
       if (action === 'new-account') navigate('accounts');
       else if (action === 'new-rule') navigate('routing');
+      else if (action === 'new-telegram-bot') navigate('telegram');
       else if (action === 'simulate-tx') navigate('transactions');
       else if (action === 'dynamic-qr') navigate('sessions');
       else if (action === 'new-soundbox') navigate('soundboxes');
@@ -416,6 +437,13 @@ export function App() {
       badgeTone: 'neutral',
     },
     { id: 'routing', label: 'Định tuyến', icon: Webhook },
+    {
+      id: 'telegram',
+      label: 'Bot Telegram',
+      icon: Send,
+      badge: telegramBots.length || undefined,
+      badgeTone: 'neutral',
+    },
     { id: 'soundboxes', label: 'Loa thu ngân', icon: Volume2 },
     {
       id: 'quarantine',
@@ -450,7 +478,7 @@ export function App() {
     if (changed && activeBtn && typeof activeBtn.scrollIntoView === 'function') {
       activeBtn.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
     }
-  }, [tab, user, measureIndicator, accounts.length, quarantine.length]);
+  }, [tab, user, measureIndicator, accounts.length, quarantine.length, telegramBots.length]);
 
   useEffect(() => {
     if (!user) return;
@@ -707,6 +735,15 @@ export function App() {
                     preselectedFormat={
                       intent?.action === 'new-rule' ? intent.payloadFormat : undefined
                     }
+                  />
+                )}
+                {tab === 'telegram' && (
+                  <TelegramBotsPage
+                    bots={telegramBots}
+                    accounts={accounts}
+                    onReload={reloadTelegramBots}
+                    onNotify={notify}
+                    openCreateSignal={intent?.action === 'new-telegram-bot' ? intent.seq : 0}
                   />
                 )}
                 {tab === 'transactions' && (

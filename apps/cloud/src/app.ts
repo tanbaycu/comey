@@ -15,6 +15,7 @@ import { createRoutingRuleRoutes } from './routes/routingRules.js';
 import { createSecurityRoutes } from './routes/security.js';
 import { createSessionRoutes } from './routes/sessions.js';
 import { createSoundboxRoutes } from './routes/soundbox.js';
+import { createTelegramBotRoutes } from './routes/telegramBots.js';
 import { createTransactionRoutes } from './routes/transactions.js';
 
 export interface CreateAppOptions {
@@ -73,6 +74,10 @@ export function createApp(options?: CreateAppOptions): Hono<AppContextEnv> {
   app.route('/v1/soundboxes', soundbox.soundboxes);
   app.route('/soundbox', soundbox.kiosk);
   app.route('/api/soundbox', soundbox.api);
+
+  const telegramBots = createTelegramBotRoutes({ telegramFetch: options?.webhookFetch });
+  app.route('/v1/telegram-bots', telegramBots.management);
+  app.route('/telegram/webhook', telegramBots.webhook);
 
   app.notFound((c) => c.json({ ok: false, error: 'Not Found' }, 404));
 

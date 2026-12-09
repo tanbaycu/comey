@@ -11,6 +11,7 @@ import type {
   SecuritySummary,
   SimulationResponse,
   SoundboxItem,
+  TelegramBotItem,
   TransactionItem,
   UserInfo,
   WebhookDeliveryDetail,
@@ -409,5 +410,51 @@ export const api = {
       apiRequest<{ ok: true; summary: SecuritySummary }>('/v1/security/summary'),
     auditLogs: () =>
       apiRequest<{ ok: true; auditLogs: AuditLogItem[] }>('/v1/audit-logs?limit=100'),
+  },
+
+  telegramBots: {
+    list: () => apiRequest<{ ok: true; bots: TelegramBotItem[] }>('/v1/telegram-bots'),
+    create: (payload: {
+      name?: string;
+      botToken: string;
+      allowedChatIds?: string | string[] | null;
+      defaultBankAccountId?: string | null;
+      notifyIncoming?: boolean;
+    }) =>
+      apiRequest<{
+        ok: true;
+        bot: TelegramBotItem;
+        webhookSynced: boolean;
+        webhookNote?: string | null;
+      }>('/v1/telegram-bots', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    update: (
+      id: string,
+      payload: Partial<{
+        name: string;
+        allowedChatIds: string | string[] | null;
+        defaultBankAccountId: string | null;
+        notifyIncoming: boolean;
+        enabled: boolean;
+      }>
+    ) =>
+      apiRequest<{ ok: true; bot: TelegramBotItem }>(`/v1/telegram-bots/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }),
+    syncWebhook: (id: string) =>
+      apiRequest<{ ok: true; bot: TelegramBotItem; webhookSynced: boolean }>(
+        `/v1/telegram-bots/${id}/sync-webhook`,
+        { method: 'POST' }
+      ),
+    test: (id: string, chatId?: string) =>
+      apiRequest<{ ok: true; chatId: string }>(`/v1/telegram-bots/${id}/test`, {
+        method: 'POST',
+        body: JSON.stringify(chatId ? { chatId } : {}),
+      }),
+    remove: (id: string) =>
+      apiRequest<{ ok: true }>(`/v1/telegram-bots/${id}`, { method: 'DELETE' }),
   },
 };

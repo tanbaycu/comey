@@ -177,6 +177,23 @@ export interface SoundboxRow {
   updated_at: string;
 }
 
+export interface TelegramBotRow {
+  id: string;
+  workspace_id: string;
+  name: string;
+  bot_username: string | null;
+  bot_token_enc: string;
+  webhook_token_hash: string;
+  secret_header_enc: string;
+  allowed_chat_ids: string | null;
+  default_bank_account_id: string | null;
+  notify_incoming: number;
+  enabled: number;
+  last_webhook_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface CloudPaymentSession extends PaymentSession {
   bankAccountId: string;
   isTest: boolean;

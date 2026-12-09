@@ -21,9 +21,14 @@ import {
   type BankAccountRow,
   type PaymentSessionRow,
   type RoutingRuleRow,
+  type TelegramBotRow,
 } from '../db/types.js';
 import type { Env } from '../env.js';
-import { isSandboxWebhookUrl, parseTelegramChatId } from '../security/urlGuard.js';
+import {
+  isSandboxWebhookUrl,
+  parseTelegramChatId,
+  TELEGRAM_URL_PREFIX,
+} from '../security/urlGuard.js';
 import {
   createAndScheduleDelivery,
   type DeliveryAttemptResult,
@@ -443,6 +448,64 @@ export async function ingestRawEmailForAccount(
       }
     );
     deliveries.push(dlv);
+  }
+
+  // Dispatch automatic incoming payment alerts to enabled workspace Telegram Bots
+  if (!options?.sandboxWebhooksOnly && tx.direction === 'in') {
+    const botRows = await env.DB.prepare(
+      `SELECT * FROM telegram_bots
+       WHERE workspace_id = ?
+         AND enabled = 1
+         AND notify_incoming = 1
+         AND (default_bank_account_id IS NULL OR default_bank_account_id = ?)`
+    )
+      .bind(account.workspace_id, account.id)
+      .all<TelegramBotRow>();
+
+    for (const bot of botRows.results) {
+      if (!bot.allowed_chat_ids) continue;
+      const chatIds = bot.allowed_chat_ids
+        .split(/[\s,;]+/)
+        .map((id) => id.trim())
+        .filter((id) => /^-?\d{4,24}$/.test(id));
+
+      for (const chatId of chatIds) {
+        const targetUrl = `${TELEGRAM_URL_PREFIX}${chatId}`;
+        const dedupeKey = `transaction.received::telegram::${targetUrl}`;
+        if (scheduledKeys.has(dedupeKey)) continue;
+        scheduledKeys.add(dedupeKey);
+
+        const preformattedPayloadJson = JSON.stringify(
+          formatTelegramMessagePayload(storedTx, chatId)
+        );
+        const dlv = await createAndScheduleDelivery(
+          env,
+          ctx,
+          {
+            workspaceId: account.workspace_id,
+            eventType: 'transaction.received',
+            targetUrl,
+            webhookSecretEnc: bot.bot_token_enc,
+            payloadFormat: 'telegram',
+            preformattedPayloadJson,
+            isTest: tx.isTest,
+            transactionId: txRecordId,
+            sessionId: sessionId ?? undefined,
+            data: {
+              transaction: storedTx,
+              matchedOrderCode,
+              ruleName: bot.name,
+            },
+          },
+          {
+            sync: options?.syncWebhooks,
+            fetchImpl: options?.fetchImpl,
+            nowMs,
+          }
+        );
+        deliveries.push(dlv);
+      }
+    }
   }
 
   // Dispatch session event to session webhookUrl and/or matched Comey-format rules

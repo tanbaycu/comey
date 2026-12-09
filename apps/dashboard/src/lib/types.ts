@@ -238,6 +238,19 @@ export interface AuditLogItem {
   createdAt: string;
 }
 
+export interface TelegramBotItem {
+  id: string;
+  name: string;
+  botUsername: string | null;
+  allowedChatIds: string[];
+  defaultBankAccountId: string | null;
+  notifyIncoming: boolean;
+  enabled: boolean;
+  lastWebhookAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SimulationResponse {
   ok: boolean;
   simulation: {

@@ -1,6 +1,7 @@
 import {
   ArrowsClockwise,
   Key,
+  PaperPlaneTilt,
   PlayCircle,
   PlusCircle,
   QrCode as PhQrCode,
@@ -18,6 +19,7 @@ import {
   QrCode,
   Rocket,
   Search,
+  Send,
   ShieldAlert,
   Volume2,
   Webhook,
@@ -31,6 +33,7 @@ import { IdentityAvatar } from './IdentityAvatar';
 export type QuickActionId =
   | 'new-account'
   | 'new-rule'
+  | 'new-telegram-bot'
   | 'simulate-tx'
   | 'dynamic-qr'
   | 'new-soundbox'
@@ -97,6 +100,14 @@ export function CommandPalette({
       action: 'new-rule',
     },
     {
+      id: 'act-tg',
+      label: 'Kết nối Bot Telegram 24/7 (/qr, /stats, /check)',
+      hint: 'Chạy serverless trên Cloudflare',
+      keywords: ['telegram', 'bot', 'botfather', 'check tien', 'qr'],
+      icon: PaperPlaneTilt,
+      action: 'new-telegram-bot',
+    },
+    {
       id: 'act-sim',
       label: 'Mô phỏng giao dịch chuyển khoản',
       hint: 'Kiểm thử toàn trình pipeline',
@@ -158,6 +169,7 @@ export function CommandPalette({
     { id: 'nav-sessions', label: 'Thanh toán & VietQR', tab: 'sessions', keywords: ['checkout', 'vietqr', 'phien'], icon: QrCode },
     { id: 'nav-accounts', label: 'Tài khoản ngân hàng', tab: 'accounts', keywords: ['accounts', 'ngan hang'], icon: Landmark },
     { id: 'nav-routing', label: 'Định tuyến sự kiện', tab: 'routing', keywords: ['routing', 'webhook', 'telegram'], icon: Webhook },
+    { id: 'nav-tg', label: 'Bot Telegram 24/7', tab: 'telegram', keywords: ['telegram', 'bot', 'botfather', 'chat'], icon: Send },
     { id: 'nav-sbx', label: 'Loa thu ngân', tab: 'soundboxes', keywords: ['soundbox', 'loa'], icon: Volume2 },
     { id: 'nav-quar', label: 'Hộp cách ly', tab: 'quarantine', keywords: ['quarantine', 'cach ly', 'dkim'], icon: ShieldAlert },
     { id: 'nav-sec', label: 'Bảo mật', tab: 'security', keywords: ['security', 'bao mat', 'audit'], icon: Lock },

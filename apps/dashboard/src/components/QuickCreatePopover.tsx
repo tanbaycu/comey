@@ -1,5 +1,6 @@
 import {
   Key,
+  PaperPlaneTilt,
   PlayCircle,
   PlusCircle,
   QrCode as PhQrCode,
@@ -25,6 +26,13 @@ const CREATE_ITEMS: Array<{
     label: 'Thêm tài khoản ngân hàng',
     desc: 'Hỗ trợ 12 ngân hàng Việt Nam & VietQR',
     icon: PlusCircle,
+  },
+  {
+    id: 'new-telegram-bot',
+    group: 'Khởi tạo nhanh',
+    label: 'Kết nối Bot Telegram 24/7',
+    desc: 'Tự báo tiền về & gõ lệnh /qr, /stats, /check',
+    icon: PaperPlaneTilt,
   },
   {
     id: 'new-rule',
