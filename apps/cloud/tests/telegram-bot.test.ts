@@ -299,6 +299,7 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     const qrButtons = JSON.stringify(photoCall?.body?.reply_markup);
     expect(qrButtons).toContain('"callback_data":"chkqr"');
     expect(qrButtons).toContain('"style":"primary"');
+    expect(qrButtons).toContain('"icon_custom_emoji_id":"');
     expect(qrButtons).toContain('"callback_data":"delqr"');
     expect(qrButtons).toContain('"style":"danger"');
 
@@ -651,23 +652,26 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
       expect(r.status).toBe(200);
     };
 
-    // /start Super Hub (emoji-free minimalism + semantic Row 1 focal inline colors only)
+    // /start Super Hub (Telegram custom emojis + semantic Row 1 focal inline colors only)
     const cStart = calls.length;
     await sendBotCmd('/start');
     const hubMsg = calls.slice(cStart).find((c) => c.url.endsWith('/sendMessage'));
+    expect(String(hubMsg?.body?.text)).toContain('<tg-emoji emoji-id="');
     expect(String(hubMsg?.body?.text)).toContain('<b>Comey</b>');
     expect(String(hubMsg?.body?.text)).not.toContain('🟢');
     expect(String(hubMsg?.body?.text)).not.toContain('🔴');
     const hubMarkup = JSON.stringify(hubMsg?.body?.reply_markup);
     expect(hubMarkup).toContain('"callback_data":"cmd:debts"');
     expect(hubMarkup).toContain('"callback_data":"cmd:export"');
+    expect(hubMarkup).toContain('"icon_custom_emoji_id":"');
     const hubRows = (
       hubMsg?.body?.reply_markup as {
-        inline_keyboard: Array<Array<{ style?: string }>>;
+        inline_keyboard: Array<Array<{ style?: string; icon_custom_emoji_id?: string }>>;
       }
     )?.inline_keyboard;
     expect(hubRows?.[0]?.[0]?.style).toBe('success');
     expect(hubRows?.[0]?.[1]?.style).toBe('primary');
+    expect(hubRows?.[0]?.[0]?.icon_custom_emoji_id).toMatch(/^\d+$/);
     expect(hubRows?.slice(1).flat().every((b) => b.style === undefined)).toBe(true);
 
     // /chi 35k bun bo + undo_tx
@@ -785,5 +789,80 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
       lockedEnv
     );
     expect(regResp.status).toBe(403);
+  });
+
+  it('auto-falls back transparently when Telegram rejects icon_custom_emoji_id with HTTP 400 (non-Premium bot)', async () => {
+    const calls: RecordedTelegramCall[] = [];
+    const { d1 } = createTestD1Database(MIGRATION_PATH);
+    const env: Env = {
+      DB: d1,
+      MASTER_ENCRYPTION_KEY: 'test_master_encryption_key_32_bytes!!',
+      SESSION_SECRET: 'test_session_secret_32_bytes!!',
+      INBOUND_EMAIL_DOMAIN: 'in.comey.test',
+      PUBLIC_BASE_URL: ORIGIN,
+      ALLOW_PUBLIC_SIGNUP: 'true',
+    };
+
+    const strictNonPremiumFetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const bodyStr = typeof init?.body === 'string' ? init.body : '';
+      const body = bodyStr ? (JSON.parse(bodyStr) as Record<string, unknown>) : null;
+      calls.push({ url, method: init?.method ?? 'GET', body });
+
+      if (url.endsWith('/getMe')) {
+        return new Response(
+          JSON.stringify({ ok: true, result: { id: 123, is_bot: true, username: 'free_bot' } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/sendMessage') && bodyStr.includes('"icon_custom_emoji_id"')) {
+        return new Response(
+          JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: BUTTON_CUSTOM_EMOJI_INVALID' }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, result: { message_id: calls.length } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const app = createApp({ webhookFetch: strictNonPremiumFetch });
+    const cookie = await bootstrapWorkspace(app, env);
+    const botResp = await app.fetch(
+      new Request(`${ORIGIN}/v1/telegram-bots`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: ORIGIN },
+        body: JSON.stringify({
+          name: 'Free Owner Bot',
+          botToken: BOT_TOKEN,
+          allowedChatIds: ['55512345'],
+        }),
+      }),
+      env
+    );
+    expect(botResp.status).toBe(201);
+    const whCall = calls.find((c) => c.url.endsWith('/setWebhook'));
+    const webhookUrl = String(whCall?.body?.url || '');
+    const secretToken = String(whCall?.body?.secret_token || '');
+
+    const before = calls.length;
+    const res = await app.fetch(
+      new Request(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Bot-Api-Secret-Token': secretToken,
+        },
+        body: JSON.stringify({ message: { chat: { id: 55512345 }, text: '/start' } }),
+      }),
+      env
+    );
+    expect(res.status).toBe(200);
+    const sent = calls.slice(before).filter((c) => c.url.endsWith('/sendMessage'));
+    expect(sent.length).toBe(2);
+    expect(JSON.stringify(sent[0]?.body?.reply_markup)).toContain('"icon_custom_emoji_id":"');
+    expect(JSON.stringify(sent[1]?.body?.reply_markup)).not.toContain('"icon_custom_emoji_id"');
+    expect(String(sent[1]?.body?.text)).toContain('<tg-emoji emoji-id="');
   });
 });

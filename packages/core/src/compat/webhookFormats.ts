@@ -359,8 +359,26 @@ export interface FormatTelegramMessageOptions {
   budgetNote?: string;
 }
 
+const TG_ALERT_EMOJI = {
+  inflow: '<tg-emoji emoji-id="5397916757333654639">➕</tg-emoji>',
+  outflow: '<tg-emoji emoji-id="5229113891081956317">➖</tg-emoji>',
+  note: '<tg-emoji emoji-id="5334882760735598374">📝</tg-emoji>',
+  user: '<tg-emoji emoji-id="5373012449597335010">👤</tg-emoji>',
+  idBadge: '<tg-emoji emoji-id="5422683699130933153">🪪</tg-emoji>',
+  warning: '<tg-emoji emoji-id="5447644880824181073">⚠️</tg-emoji>',
+} as const;
+
 /**
- * Format a UnifiedTransaction into an ultra-minimalist Telegram Bot API `sendMessage` HTML payload.
+ * Unwrap Telegram HTML `<tg-emoji emoji-id="...">fallback</tg-emoji>` tags to their fallback character.
+ * Used as an automatic HTTP-400 safety fallback if a bot account lacks Telegram Premium permissions.
+ */
+export function stripTelegramCustomEmojis(html: string): string {
+  return String(html || '').replace(/<tg-emoji\b[^>]*>([\s\S]*?)<\/tg-emoji>/gi, '$1');
+}
+
+/**
+ * Format a UnifiedTransaction into a clean Telegram Bot API `sendMessage` HTML payload
+ * with Telegram Custom Emojis (`<tg-emoji>`).
  */
 export function formatTelegramMessagePayload(
   tx: UnifiedTransaction,
@@ -369,6 +387,7 @@ export function formatTelegramMessagePayload(
 ): TelegramMessagePayload {
   const isOut = tx.direction === 'out';
   const gateway = escapeTelegramHtml(resolveGatewayName(tx.bankCode));
+  const leadIcon = isOut ? TG_ALERT_EMOJI.outflow : TG_ALERT_EMOJI.inflow;
   const sign = isOut ? '-' : '+';
   const amountFormatted = `${sign}${VI_NUMBER_FORMAT.format(tx.amount)} đ`;
 
@@ -381,11 +400,11 @@ export function formatTelegramMessagePayload(
   }
   const badgeSuffix = badges.length > 0 ? `  |  ${badges.join('  ')}` : '';
 
-  const lines: string[] = [`<b>${amountFormatted}</b>  |  ${gateway}${badgeSuffix}`];
+  const lines: string[] = [`${leadIcon} <b>${amountFormatted}</b>  |  ${gateway}${badgeSuffix}`];
 
   const cleanMemo = extractCleanTransferMemo(tx.content);
   if (cleanMemo) {
-    lines.push(`<code>${escapeTelegramHtml(cleanMemo.slice(0, 180))}</code>`);
+    lines.push(`${TG_ALERT_EMOJI.note} <code>${escapeTelegramHtml(cleanMemo.slice(0, 180))}</code>`);
   }
 
   const hhmm = formatVnDateTimeString(tx.occurredAt).slice(11, 16);
@@ -393,13 +412,13 @@ export function formatTelegramMessagePayload(
   const counterpartyBank = isOut ? (tx.receiverBank ?? tx.senderBank) : tx.senderBank;
   if (counterpartyName) {
     const bankSuffix = counterpartyBank ? ` (${escapeTelegramHtml(counterpartyBank)})` : '';
-    lines.push(`${escapeTelegramHtml(counterpartyName)}${bankSuffix} — ${hhmm}`);
+    lines.push(`${TG_ALERT_EMOJI.user} ${escapeTelegramHtml(counterpartyName)}${bankSuffix} — ${hhmm}`);
   } else {
-    lines.push(`#${escapeTelegramHtml(tx.txId)} — ${hhmm}`);
+    lines.push(`${TG_ALERT_EMOJI.idBadge} #${escapeTelegramHtml(tx.txId)} — ${hhmm}`);
   }
 
   if (options?.budgetNote) {
-    lines.push(`<i>${escapeTelegramHtml(options.budgetNote)}</i>`);
+    lines.push(`${TG_ALERT_EMOJI.warning} <i>${escapeTelegramHtml(options.budgetNote)}</i>`);
   }
 
   return {

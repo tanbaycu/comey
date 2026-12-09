@@ -2,6 +2,7 @@ import {
   decryptSecret,
   randomHex,
   signWebhookPayload,
+  stripTelegramCustomEmojis,
   type WebhookEvent,
   type WebhookEventType,
   type WebhookPayloadFormat,
@@ -203,6 +204,29 @@ export async function dispatchDeliveryRow(
       body: row.payload_json,
       signal: AbortSignal.timeout(8000),
     });
+
+    // Automatic HTTP-400 fallback for non-Premium Telegram bots if `<tg-emoji>` is rejected
+    if (
+      payloadFormat === 'telegram' &&
+      resp.status === 400 &&
+      row.payload_json.includes('<tg-emoji')
+    ) {
+      try {
+        const parsed = JSON.parse(row.payload_json) as Record<string, unknown>;
+        if (typeof parsed.text === 'string') {
+          parsed.text = stripTelegramCustomEmojis(parsed.text);
+          resp = await fetchFn(targetFetchUrl, {
+            method: 'POST',
+            redirect: 'manual',
+            headers,
+            body: JSON.stringify(parsed),
+            signal: AbortSignal.timeout(8000),
+          });
+        }
+      } catch {
+        // Keep original 400 response if JSON parse fails
+      }
+    }
 
     // Google Apps Script Web Apps respond with 302 to script.googleusercontent.com after executing doPost
     if (isGoogleAppsScriptTarget && resp.status >= 300 && resp.status < 400) {

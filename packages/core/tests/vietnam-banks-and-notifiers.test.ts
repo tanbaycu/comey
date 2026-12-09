@@ -6,6 +6,7 @@ import {
   formatGoogleSheetsRowPayload,
   formatTelegramMessagePayload,
   processIncomingEmail,
+  stripTelegramCustomEmojis,
 } from '../src/index.js';
 import type { UnifiedTransaction } from '../src/types.js';
 
@@ -234,11 +235,14 @@ describe('No-Server Notification Payload Formatters (Telegram, Discord, Google S
     const tg = formatTelegramMessagePayload(BASE_TX, '-1001234567890');
     expect(tg.chat_id).toBe('-1001234567890');
     expect(tg.parse_mode).toBe('HTML');
+    expect(tg.text).toContain('<tg-emoji emoji-id="');
     expect(tg.text).toContain('+120.000 đ');
     expect(tg.text).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(tg.text).toContain('NGUYEN &lt;B&gt; VAN');
     expect(tg.text).not.toContain('<script>');
     expect(tg.text).not.toContain('🟢');
+    expect(stripTelegramCustomEmojis(tg.text)).not.toContain('<tg-emoji');
+    expect(stripTelegramCustomEmojis(tg.text)).toContain('+120.000 đ');
 
     const tgTest = formatTelegramMessagePayload({ ...BASE_TX, isTest: true }, '12345');
     expect(tgTest.text).toContain('[TEST]');
@@ -250,6 +254,7 @@ describe('No-Server Notification Payload Formatters (Telegram, Discord, Google S
       { ...BASE_TX, direction: 'out', amount: 50000, content: 'An trua' },
       '12345'
     );
+    expect(tgOut.text).toContain('<tg-emoji emoji-id="');
     expect(tgOut.text).toContain('-50.000 đ');
     expect(tgOut.text).not.toContain('🔴');
   });
