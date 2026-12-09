@@ -501,6 +501,101 @@ describe('Serverless Telegram Bot (2-in-1 Commands & Auto Payment Alerts)', () =
     expect(outTx?.senderBank).toBe('MB');
     expect(outTx?.receiverAccount).toBe('190333444555');
     expect(outTx?.receiverName).toBe('HIGHLANDS COFFEE');
+
+    // 12. /id returns Chat ID + Web Dashboard link button with zero command tutorial lines
+    const callsBeforeId = calls.length;
+    const idRes = await app.fetch(
+      new Request(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Bot-Api-Secret-Token': secretToken,
+        },
+        body: JSON.stringify({ message: { chat: { id: 55512345 }, text: '/id' } }),
+      }),
+      env
+    );
+    expect(idRes.status).toBe(200);
+    const idMsg = calls.slice(callsBeforeId).find((c) => c.url.endsWith('/sendMessage'));
+    expect(String(idMsg?.body?.text)).toContain('55512345');
+    expect(String(idMsg?.body?.text)).toContain(ORIGIN);
+    expect(String(idMsg?.body?.text)).not.toContain('/stats');
+    expect(JSON.stringify(idMsg?.body?.reply_markup)).toContain(`"url":"${ORIGIN}"`);
+
+    // 13. /bank picker, direct /bank cake shortcut, and seamless editMessageMedia swap to Sacombank
+    const callsBeforeBankPicker = calls.length;
+    const bankPickerRes = await app.fetch(
+      new Request(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Bot-Api-Secret-Token': secretToken,
+        },
+        body: JSON.stringify({ message: { chat: { id: 55512345 }, text: '/bank' } }),
+      }),
+      env
+    );
+    expect(bankPickerRes.status).toBe(200);
+    const bankPickerMsg = calls
+      .slice(callsBeforeBankPicker)
+      .find((c) => c.url.endsWith('/sendMessage'));
+    const pickerJson = JSON.stringify(bankPickerMsg?.body?.reply_markup);
+    expect(pickerJson).toContain('"callback_data":"myqr:vcb"');
+    expect(pickerJson).toContain('"callback_data":"myqr:cake"');
+    expect(pickerJson).toContain('"callback_data":"myqr:stb"');
+    expect(pickerJson).toContain('"callback_data":"myqr:momo"');
+    expect(pickerJson).toContain('"callback_data":"myqr:zalopay"');
+
+    const callsBeforeCakeQr = calls.length;
+    const bankCakeRes = await app.fetch(
+      new Request(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Bot-Api-Secret-Token': secretToken,
+        },
+        body: JSON.stringify({ message: { chat: { id: 55512345 }, text: '/bank cake' } }),
+      }),
+      env
+    );
+    expect(bankCakeRes.status).toBe(200);
+    const cakePhoto = calls.slice(callsBeforeCakeQr).find((c) => c.url.endsWith('/sendPhoto'));
+    expect(String(cakePhoto?.body?.photo)).toBe(
+      'https://telegraph-image-b5g.pages.dev/file/pf3Z4h.jpg'
+    );
+    expect(String(cakePhoto?.body?.caption)).toContain('0835117727');
+
+    const callsBeforeSwap = calls.length;
+    const swapRes = await app.fetch(
+      new Request(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Bot-Api-Secret-Token': secretToken,
+        },
+        body: JSON.stringify({
+          callback_query: {
+            id: 'cb_swap_stb',
+            data: 'myqr:stb',
+            message: {
+              message_id: 901,
+              chat: { id: 55512345 },
+              photo: [{ file_id: 'fake_photo_id' }],
+            },
+          },
+        }),
+      }),
+      env
+    );
+    expect(swapRes.status).toBe(200);
+    const editMediaCall = calls
+      .slice(callsBeforeSwap)
+      .find((c) => c.url.endsWith('/editMessageMedia'));
+    expect(editMediaCall).toBeDefined();
+    expect(JSON.stringify(editMediaCall?.body?.media)).toContain(
+      'https://telegraph-image-b5g.pages.dev/file/j5oiyE.jpg'
+    );
+    expect(JSON.stringify(editMediaCall?.body?.media)).toContain('060350843976');
   });
 
   it('hard-locks public registration when ALLOW_PUBLIC_SIGNUP is false', async () => {

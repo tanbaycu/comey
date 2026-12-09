@@ -24,9 +24,14 @@ import type { BankAccount, TelegramBotItem } from '../lib/types';
 
 const BOT_COMMANDS: Array<{ cmd: string; example: string; desc: string }> = [
   {
-    cmd: '/start',
-    example: '/start hoặc /id',
-    desc: 'Lấy Chat ID của bạn hoặc nhóm Telegram để dán vào danh sách cấp quyền.',
+    cmd: '/bank',
+    example: '/bank hoặc /bank cake',
+    desc: 'Mở bộ thẻ QR ngân hàng cá nhân (Vietcombank, Cake, Sacombank, MoMo, ZaloPay) và đổi ảnh QR ngay tại chỗ.',
+  },
+  {
+    cmd: '/qr',
+    example: '/qr 80k DON102',
+    desc: 'Sinh ảnh VietQR theo số tiền (kèm nút chọn nhanh 1 chạm và tự động xóa ảnh khi tiền về).',
   },
   {
     cmd: '/stats',
@@ -44,14 +49,14 @@ const BOT_COMMANDS: Array<{ cmd: string; example: string; desc: string }> = [
     desc: 'Tra cứu tức thì một mã đơn hàng, mã phiên QR hoặc từ khóa chuyển khoản.',
   },
   {
-    cmd: '/qr',
-    example: '/qr 80k DON102',
-    desc: 'Sinh ảnh VietQR gửi vào chat (kèm nút xóa nhanh và tự động xóa ảnh khi tiền về).',
-  },
-  {
     cmd: '/banks',
     example: '/banks',
-    desc: 'Xem danh sách các tài khoản ngân hàng đang kết nối trong Workspace.',
+    desc: 'Xem và đổi tài khoản ngân hàng tự động mặc định trong Workspace.',
+  },
+  {
+    cmd: '/id',
+    example: '/id',
+    desc: 'Xem nhanh Chat ID và mở liên kết trực tiếp tới trang quản trị Web Comey.',
   },
 ];
 

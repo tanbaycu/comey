@@ -514,6 +514,7 @@ export async function ingestRawEmailForAccount(
         .toUpperCase();
 
       const matchedByNote = pendingQrRows.results.filter((row) => {
+        if (row.expected_amount <= 0) return false;
         if (tx.amount < row.expected_amount) return false;
         if (matchesOrderCode(tx.content, row.transfer_note)) return true;
         const compactNote = row.transfer_note.replace(/\s+/g, '').toUpperCase();
@@ -523,12 +524,28 @@ export async function ingestRawEmailForAccount(
       let qrTargets = matchedByNote;
       if (qrTargets.length === 0) {
         const recentExact = pendingQrRows.results.find((row) => {
-          if (row.expected_amount !== tx.amount) return false;
+          if (row.expected_amount <= 0 || row.expected_amount !== tx.amount) return false;
           const createdMs = Date.parse(row.created_at);
           return Number.isFinite(createdMs) && nowMs - createdMs <= 30 * 60 * 1000;
         });
         if (recentExact) {
           qrTargets = [recentExact];
+        }
+      }
+
+      // Also auto-clear any open static /bank QR photo for this account opened within 30 minutes
+      const openStaticQrs = pendingQrRows.results.filter((row) => {
+        if (row.expected_amount !== 0) return false;
+        const createdMs = Date.parse(row.created_at);
+        return Number.isFinite(createdMs) && nowMs - createdMs <= 30 * 60 * 1000;
+      });
+      if (openStaticQrs.length > 0) {
+        const seenIds = new Set(qrTargets.map((q) => q.id));
+        for (const stQr of openStaticQrs) {
+          if (!seenIds.has(stQr.id)) {
+            qrTargets.push(stQr);
+            seenIds.add(stQr.id);
+          }
         }
       }
 

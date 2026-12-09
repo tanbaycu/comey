@@ -27,15 +27,92 @@ const TELEGRAM_BOT_TOKEN_REGEX = /^\d{4,20}:[A-Za-z0-9_-]{16,120}$/;
 const TELEGRAM_CHAT_ID_REGEX = /^-?\d{4,24}$/;
 const MAX_QR_AMOUNT_VND = 500_000_000_000;
 const VN_OFFSET_MS = 7 * 3600 * 1000;
+const BOT_COMMANDS_VERSION = 2;
 
 const BOT_MENU_COMMANDS: Array<{ command: string; description: string }> = [
-  { command: 'qr', description: 'Tạo mã VietQR (VD: /qr 50k CAFE)' },
+  { command: 'bank', description: 'QR ngân hàng cá nhân (VCB, Cake, Sacombank, MoMo, ZaloPay)' },
+  { command: 'qr', description: 'Tạo VietQR theo số tiền (VD: /qr 50k CAFE)' },
   { command: 'stats', description: 'Thu chi hôm nay & 7 ngày' },
   { command: 'recent', description: 'Giao dịch vào/ra gần nhất' },
   { command: 'check', description: 'Tra cứu mã đơn / nội dung' },
-  { command: 'banks', description: 'Tài khoản ngân hàng đang bật' },
-  { command: 'id', description: 'Xem Chat ID hiện tại' },
+  { command: 'banks', description: 'Tài khoản kết nối tự động' },
+  { command: 'id', description: 'Chat ID & Link Web Comey' },
 ];
+
+interface PersonalBankQrEntry {
+  key: 'vcb' | 'cake' | 'stb' | 'momo' | 'zalopay';
+  label: string;
+  fullTitle: string;
+  holderName: string;
+  accountInfo?: string;
+  bankCode?: string;
+  photoUrl: string;
+  buttonStyle: 'primary' | 'success' | 'danger';
+  aliases: readonly string[];
+}
+
+const PERSONAL_BANK_QRS: readonly PersonalBankQrEntry[] = [
+  {
+    key: 'vcb',
+    label: 'Vietcombank',
+    fullTitle: 'Vietcombank',
+    holderName: 'TRAN MINH TAN',
+    accountInfo: 'Alias: <code>TANBAYCU</code>  |  STK: <code>1045864832</code>',
+    bankCode: 'VCB',
+    photoUrl: 'https://telegraph-image-b5g.pages.dev/file/FQET2w.jpg',
+    buttonStyle: 'success',
+    aliases: ['vcb', 'vietcombank'],
+  },
+  {
+    key: 'cake',
+    label: 'Cake',
+    fullTitle: 'Cake by VPBank',
+    holderName: 'TRẦN MINH TÂN',
+    accountInfo: 'STK: <code>0835117727</code>',
+    bankCode: 'CAKE',
+    photoUrl: 'https://telegraph-image-b5g.pages.dev/file/pf3Z4h.jpg',
+    buttonStyle: 'success',
+    aliases: ['cake', 'vpbank'],
+  },
+  {
+    key: 'stb',
+    label: 'Sacombank',
+    fullTitle: 'Sacombank',
+    holderName: 'TRẦN MINH TÂN',
+    accountInfo: 'STK: <code>060350843976</code>',
+    bankCode: 'SACOMBANK',
+    photoUrl: 'https://telegraph-image-b5g.pages.dev/file/j5oiyE.jpg',
+    buttonStyle: 'primary',
+    aliases: ['stb', 'sacombank', 'sacom'],
+  },
+  {
+    key: 'momo',
+    label: 'MoMo',
+    fullTitle: 'MoMo VietQR',
+    holderName: 'TRAN MINH TAN',
+    accountInfo: 'TK: <code>*******508</code>',
+    photoUrl: 'https://telegraph-image-b5g.pages.dev/file/QFkwYO.jpg',
+    buttonStyle: 'danger',
+    aliases: ['momo', 'mm'],
+  },
+  {
+    key: 'zalopay',
+    label: 'ZaloPay',
+    fullTitle: 'ZaloPay Đa Năng',
+    holderName: 'TRAN MINH TAN',
+    photoUrl: 'https://telegraph-image-b5g.pages.dev/file/EsEDBT.jpg',
+    buttonStyle: 'primary',
+    aliases: ['zalopay', 'zalo', 'zp'],
+  },
+];
+
+function findPersonalBankQr(query: string): PersonalBankQrEntry | undefined {
+  const norm = query.trim().toLowerCase().replace(/\s+/g, '');
+  if (!norm) return undefined;
+  return PERSONAL_BANK_QRS.find(
+    (entry) => entry.key === norm || entry.aliases.includes(norm)
+  );
+}
 
 export function parseAllowedChatIds(
   raw: unknown
@@ -219,7 +296,8 @@ async function callTelegramApi<T = unknown>(
 
 interface TgInlineButton {
   text: string;
-  callback_data: string;
+  callback_data?: string;
+  url?: string;
   style?: 'primary' | 'success' | 'danger';
 }
 
@@ -232,27 +310,99 @@ interface TgView {
   reply_markup: TgReplyMarkup;
 }
 
-function buildCommandHelpView(chatId: string): TgView {
+function buildAdminIdView(chatId: string, baseUrl: string): TgView {
+  const hostLabel = baseUrl.replace(/^https?:\/\//i, '');
+  const keyboard: TgInlineButton[][] = [];
+  if (baseUrl.startsWith('https://')) {
+    keyboard.push([{ text: '↗ Mở Web Comey', url: baseUrl, style: 'primary' }]);
+  }
+  keyboard.push([
+    { text: '🏦 QR Ngân hàng', callback_data: 'cmd:bank', style: 'success' },
+    { text: '📊 Thống kê', callback_data: 'cmd:stats', style: 'primary' },
+  ]);
+
   return {
     text: [
-      `<b>Comey Bot</b> — ID <code>${escHtml(chatId)}</code>`,
-      '',
-      '<code>/qr 50k ND</code> — Tạo VietQR (tự xóa khi tiền về)',
-      '<code>/stats</code> — Thu / Chi hôm nay &amp; 7 ngày',
-      '<code>/recent</code> — 6 biến động gần nhất',
-      '<code>/check MÃ</code> — Tra cứu giao dịch',
-      '<code>/banks</code> — Tài khoản kết nối',
+      `ID: <code>${escHtml(chatId)}</code>`,
+      `Web: <a href="${escHtml(baseUrl)}">${escHtml(hostLabel)}</a>`,
     ].join('\n'),
+    reply_markup: { inline_keyboard: keyboard },
+  };
+}
+
+function buildCommandHelpView(chatId: string, baseUrl: string): TgView {
+  const hostLabel = baseUrl.replace(/^https?:\/\//i, '');
+  const keyboard: TgInlineButton[][] = [
+    [
+      { text: '🏦 QR Ngân hàng', callback_data: 'cmd:bank', style: 'success' },
+      { text: '+ VietQR theo tiền', callback_data: 'cmd:qrpad', style: 'success' },
+    ],
+    [
+      { text: '📊 Thống kê', callback_data: 'cmd:stats', style: 'primary' },
+      { text: '⚡ Gần đây', callback_data: 'cmd:recent', style: 'primary' },
+    ],
+  ];
+  if (baseUrl.startsWith('https://')) {
+    keyboard.push([{ text: '↗ Mở Web Comey', url: baseUrl, style: 'primary' }]);
+  }
+
+  return {
+    text: [
+      `<b>Comey Admin</b> — ID <code>${escHtml(chatId)}</code>`,
+      `Web: <a href="${escHtml(baseUrl)}">${escHtml(hostLabel)}</a>`,
+    ].join('\n'),
+    reply_markup: { inline_keyboard: keyboard },
+  };
+}
+
+function buildPersonalBankPickerView(): TgView {
+  return {
+    text: '<b>Chọn QR nhận tiền</b> — TRẦN MINH TÂN',
     reply_markup: {
       inline_keyboard: [
         [
-          { text: '📊 Thống kê', callback_data: 'cmd:stats', style: 'primary' },
-          { text: '⚡ Gần đây', callback_data: 'cmd:recent', style: 'primary' },
+          { text: 'Vietcombank', callback_data: 'myqr:vcb', style: 'success' },
+          { text: 'Cake', callback_data: 'myqr:cake', style: 'success' },
         ],
         [
-          { text: '+ Tạo VietQR', callback_data: 'cmd:qrpad', style: 'success' },
-          { text: '🏦 Tài khoản', callback_data: 'cmd:banks' },
+          { text: 'Sacombank', callback_data: 'myqr:stb', style: 'primary' },
+          { text: 'MoMo', callback_data: 'myqr:momo', style: 'danger' },
+          { text: 'ZaloPay', callback_data: 'myqr:zalopay', style: 'primary' },
         ],
+        [
+          { text: '+ VietQR theo tiền', callback_data: 'cmd:qrpad', style: 'primary' },
+          { text: '✕ Đóng', callback_data: 'delmsg', style: 'danger' },
+        ],
+      ],
+    },
+  };
+}
+
+function buildPersonalQrCaptionAndMarkup(item: PersonalBankQrEntry): {
+  caption: string;
+  reply_markup: TgReplyMarkup;
+} {
+  const captionLines = [`<b>${escHtml(item.fullTitle)}</b> — ${escHtml(item.holderName)}`];
+  if (item.accountInfo) {
+    captionLines.push(item.accountInfo);
+  }
+
+  const mkBtn = (entry: PersonalBankQrEntry): TgInlineButton => {
+    const active = entry.key === item.key;
+    return {
+      text: `${active ? '✓ ' : ''}${entry.label}`,
+      callback_data: `myqr:${entry.key}`,
+      ...(active ? { style: 'success' as const } : {}),
+    };
+  };
+
+  return {
+    caption: captionLines.join('\n'),
+    reply_markup: {
+      inline_keyboard: [
+        [mkBtn(PERSONAL_BANK_QRS[0]!), mkBtn(PERSONAL_BANK_QRS[1]!)],
+        [mkBtn(PERSONAL_BANK_QRS[2]!), mkBtn(PERSONAL_BANK_QRS[3]!), mkBtn(PERSONAL_BANK_QRS[4]!)],
+        [{ text: '✕ Xóa QR', callback_data: 'delqr', style: 'danger' }],
       ],
     },
   };
@@ -818,7 +968,7 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
         parsedChats.chatIds.length > 0 ? parsedChats.chatIds.join(',') : null,
         defaultBankAccountId,
         notifyIncoming,
-        webhookSynced ? 1 : 0,
+        webhookSynced ? BOT_COMMANDS_VERSION : 0,
         nowIso,
         nowIso
       )
@@ -986,10 +1136,10 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       const nowIso = new Date().toISOString();
       await c.env.DB.prepare(
         `UPDATE telegram_bots
-         SET webhook_token_hash = ?, secret_header_enc = ?, commands_synced = 1, updated_at = ?
+         SET webhook_token_hash = ?, secret_header_enc = ?, commands_synced = ?, updated_at = ?
          WHERE id = ? AND workspace_id = ?`
       )
-        .bind(webhookTokenHash, secretHeaderEnc, nowIso, id, workspaceId)
+        .bind(webhookTokenHash, secretHeaderEnc, BOT_COMMANDS_VERSION, nowIso, id, workspaceId)
         .run();
 
       const updated = await c.env.DB.prepare(
@@ -1146,16 +1296,17 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
         message?: {
           message_id?: number;
           chat?: { id?: number | string };
+          photo?: Array<Record<string, unknown>>;
         };
       };
     } | null;
 
     const botToken = await decryptSecret(bot.bot_token_enc, c.env.MASTER_ENCRYPTION_KEY);
     const allowedIds = parseStoredChatIds(bot.allowed_chat_ids);
+    const baseUrl = resolvePublicBaseUrl(c.env.PUBLIC_BASE_URL, c.req.url);
 
-    // Seamless zero-touch upgrade for pre-0007 bots: register native `/` menu and enable callback_query
-    if ((bot.commands_synced ?? 0) === 0) {
-      const baseUrl = resolvePublicBaseUrl(c.env.PUBLIC_BASE_URL, c.req.url);
+    // Seamless zero-touch upgrade whenever BOT_COMMANDS_VERSION bumps (adds /bank, callback_query, etc.)
+    if ((bot.commands_synced ?? 0) < BOT_COMMANDS_VERSION) {
       if (baseUrl.startsWith('https://')) {
         await Promise.all([
           callTelegramApi(fetchFn, botToken, 'setWebhook', {
@@ -1168,12 +1319,90 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
             commands: BOT_MENU_COMMANDS,
           }),
         ]);
-        await c.env.DB.prepare(`UPDATE telegram_bots SET commands_synced = 1 WHERE id = ?`)
-          .bind(bot.id)
+        await c.env.DB.prepare(`UPDATE telegram_bots SET commands_synced = ? WHERE id = ?`)
+          .bind(BOT_COMMANDS_VERSION, bot.id)
           .run()
           .catch(() => {});
       }
     }
+
+    const trackStaticBankQr = async (
+      targetChatId: string,
+      messageId: number,
+      bankCode?: string
+    ) => {
+      await c.env.DB.prepare(
+        `UPDATE telegram_qr_messages
+         SET status = 'deleted'
+         WHERE bot_id = ? AND chat_id = ? AND message_id = ? AND status = 'pending'`
+      )
+        .bind(bot.id, targetChatId, messageId)
+        .run()
+        .catch(() => {});
+
+      if (!bankCode) return;
+      const connectedAcc = await c.env.DB.prepare(
+        `SELECT id FROM bank_accounts
+         WHERE workspace_id = ? AND UPPER(bank_code) = ? AND enabled = 1
+         ORDER BY created_at ASC
+         LIMIT 1`
+      )
+        .bind(bot.workspace_id, bankCode.toUpperCase())
+        .first<{ id: string }>()
+        .catch(() => null);
+      if (!connectedAcc) return;
+
+      const qrId = `tgqr_${randomHex(10)}`;
+      const createdIso = new Date(nowMs).toISOString();
+      const expiresIso = new Date(nowMs + 30 * 60 * 1000).toISOString();
+      await c.env.DB.prepare(
+        `INSERT INTO telegram_qr_messages (
+          id, workspace_id, bot_id, bank_account_id, chat_id, message_id,
+          expected_amount, transfer_note, status, expires_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, '', 'pending', ?, ?)`
+      )
+        .bind(
+          qrId,
+          bot.workspace_id,
+          bot.id,
+          connectedAcc.id,
+          targetChatId,
+          messageId,
+          expiresIso,
+          createdIso
+        )
+        .run()
+        .catch(() => {});
+    };
+
+    const sendPersonalBankQrPhoto = async (
+      targetChatId: string,
+      item: PersonalBankQrEntry
+    ): Promise<void> => {
+      const { caption, reply_markup } = buildPersonalQrCaptionAndMarkup(item);
+      const photoRes = await callTelegramApi<{ message_id?: number }>(
+        fetchFn,
+        botToken,
+        'sendPhoto',
+        {
+          chat_id: targetChatId,
+          photo: item.photoUrl,
+          caption,
+          parse_mode: 'HTML',
+          reply_markup,
+        }
+      );
+      if (photoRes.ok && typeof photoRes.result?.message_id === 'number') {
+        await trackStaticBankQr(targetChatId, photoRes.result.message_id, item.bankCode);
+      } else if (!photoRes.ok) {
+        await callTelegramApi(fetchFn, botToken, 'sendMessage', {
+          chat_id: targetChatId,
+          parse_mode: 'HTML',
+          text: `${caption}\n${escHtml(item.photoUrl)}`,
+          reply_markup,
+        });
+      }
+    };
 
     const sendVietQrToChat = async (
       targetChatId: string,
@@ -1395,6 +1624,79 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
         }
       }
 
+      if (cbData === 'cmd:bank' && typeof cbMessageId === 'number') {
+        const view = buildPersonalBankPickerView();
+        const isPhotoMsg = Array.isArray(cb.message?.photo) && cb.message.photo.length > 0;
+        if (isPhotoMsg) {
+          await callTelegramApi(fetchFn, botToken, 'deleteMessage', {
+            chat_id: cbChatId,
+            message_id: cbMessageId,
+          });
+          await callTelegramApi(fetchFn, botToken, 'sendMessage', {
+            chat_id: cbChatId,
+            parse_mode: 'HTML',
+            text: view.text,
+            reply_markup: view.reply_markup,
+          });
+        } else {
+          await callTelegramApi(fetchFn, botToken, 'editMessageText', {
+            chat_id: cbChatId,
+            message_id: cbMessageId,
+            parse_mode: 'HTML',
+            text: view.text,
+            reply_markup: view.reply_markup,
+          });
+        }
+        await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+          callback_query_id: cb.id,
+        });
+        return c.json({ ok: true });
+      }
+
+      if (cbData.startsWith('myqr:')) {
+        const key = cbData.slice(5).trim();
+        const item = findPersonalBankQr(key);
+        if (item) {
+          const isPhotoMsg = Array.isArray(cb.message?.photo) && cb.message.photo.length > 0;
+          if (isPhotoMsg && typeof cbMessageId === 'number') {
+            const { caption, reply_markup } = buildPersonalQrCaptionAndMarkup(item);
+            const editRes = await callTelegramApi(fetchFn, botToken, 'editMessageMedia', {
+              chat_id: cbChatId,
+              message_id: cbMessageId,
+              media: {
+                type: 'photo',
+                media: item.photoUrl,
+                caption,
+                parse_mode: 'HTML',
+              },
+              reply_markup,
+            });
+            if (editRes.ok) {
+              await trackStaticBankQr(cbChatId, cbMessageId, item.bankCode);
+            } else {
+              await callTelegramApi(fetchFn, botToken, 'deleteMessage', {
+                chat_id: cbChatId,
+                message_id: cbMessageId,
+              });
+              await sendPersonalBankQrPhoto(cbChatId, item);
+            }
+          } else {
+            if (typeof cbMessageId === 'number') {
+              await callTelegramApi(fetchFn, botToken, 'deleteMessage', {
+                chat_id: cbChatId,
+                message_id: cbMessageId,
+              });
+            }
+            await sendPersonalBankQrPhoto(cbChatId, item);
+          }
+          await callTelegramApi(fetchFn, botToken, 'answerCallbackQuery', {
+            callback_query_id: cb.id,
+            text: item.fullTitle,
+          });
+          return c.json({ ok: true });
+        }
+      }
+
       if (cbData === 'cmd:qrpad' && typeof cbMessageId === 'number') {
         const view = buildQrPadView();
         await callTelegramApi(fetchFn, botToken, 'editMessageText', {
@@ -1538,8 +1840,27 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       return c.json({ ok: true });
     }
 
-    if (cmd === 'start' || cmd === 'help' || cmd === 'id') {
-      const view = buildCommandHelpView(chatId);
+    if (cmd === 'id') {
+      const view = buildAdminIdView(chatId, baseUrl);
+      await replyText(view.text, view.reply_markup);
+      return c.json({ ok: true });
+    }
+
+    if (cmd === 'start' || cmd === 'help') {
+      const view = buildCommandHelpView(chatId, baseUrl);
+      await replyText(view.text, view.reply_markup);
+      return c.json({ ok: true });
+    }
+
+    if (cmd === 'bank') {
+      if (argsText) {
+        const matched = findPersonalBankQr(argsText);
+        if (matched) {
+          await sendPersonalBankQrPhoto(chatId, matched);
+          return c.json({ ok: true });
+        }
+      }
+      const view = buildPersonalBankPickerView();
       await replyText(view.text, view.reply_markup);
       return c.json({ ok: true });
     }
@@ -1587,7 +1908,7 @@ export function createTelegramBotRoutes(options?: TelegramBotRouteOptions): {
       return c.json({ ok: true });
     }
 
-    const helpView = buildCommandHelpView(chatId);
+    const helpView = buildCommandHelpView(chatId, baseUrl);
     await replyText(`Không có lệnh <code>/${escHtml(cmd)}</code>.\n\n${helpView.text}`, helpView.reply_markup);
     return c.json({ ok: true });
   });
